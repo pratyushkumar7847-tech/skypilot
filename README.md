@@ -1,4 +1,4 @@
-# SkyPilot v0.2.0
+# SkyPilot v0.3.0
 
 A plain-Java Android screen-control agent with a floating microphone bubble and a
 Termux "brain bridge" — **no Wi-Fi, no ADB, no Wireless Debugging and no root
@@ -10,24 +10,25 @@ and the v0.1 ADB-only MCP server.
 
 ---
 
-## What is in v0.2.0
+## What is in v0.3.0
 
 | Piece | File | Purpose |
 | --- | --- | --- |
-| Floating side-bubble + mic | `app/src/main/java/com/freefall/mobile/OverlayService.java` | Draggable mic bubble that docks to a screen edge and listens when tapped (on-device `SpeechRecognizer`). |
+| Floating jelly orb + mic | `app/src/main/java/com/freefall/mobile/OverlayService.java` | Draggable 84dp jelly orb overlay that docks to a screen edge and listens when tapped (on-device `SpeechRecognizer`). |
+| Morphing orb mascot | `app/src/main/java/com/freefall/mobile/JellyOrbView.java` | Zero-dependency Canvas mascot with 7 live states: IDLE, LISTENING, READ_SCREEN, THINKING, DONE, SAFETY_ALERT, ERROR. |
 | Screen agent | `app/src/main/java/com/freefall/mobile/ScreenAgentService.java` | `AccessibilityService` exposing actions on **http://127.0.0.1:8765**. |
 | Safety gate | `app/src/main/java/com/freefall/mobile/SafetyGate.java` | Forces explicit confirmation before risky actions; dry-run never touches the screen. |
 | Instant commands | `app/src/main/java/com/freefall/mobile/InstantCommands.java` | Freefall-style local English grammar resolved in under 1 ms. |
 | Setup screen | `app/src/main/java/com/freefall/mobile/MainActivity.java` | Permission buttons, bubble start/stop, dry-run switch, agent health check. |
 | MCP server | `android_mcp.py` | Zero-dependency MCP stdio server exposing the phone actions (HTTP transport, replaces the v0.1 ADB server). |
 | Termux brain bridge | `brain_bridge.py` | Instant commands + 3-tier failover (primary MCP -> `GEMINI_API_KEY_1` -> `GEMINI_API_KEY_2` on 429/quota). |
-| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.2.0` Release. |
+| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.3.0` Release. |
 
 ## Quick start
 
 ### 1. Install the APK
 
-Download `freefall-mobile-v0.2.0-debug.apk` from the repository's
+Download `freefall-mobile-v0.3.0-debug.apk` from the repository's
 **Releases** page (or from the **Actions** run artifacts). Open it on the phone
 and allow "Install unknown apps" for your browser/file manager.
 
@@ -40,7 +41,7 @@ Open **SkyPilot** and use the buttons on the setup screen:
 3. **Accessibility** — Settings -> Accessibility -> Installed apps ->
    **SkyPilot Screen Agent** -> On. This starts the loopback agent on
    `127.0.0.1:8765`.
-4. **Start floating bubble** — the mic bubble appears on the screen edge.
+4. **Start floating bubble** — the living jelly orb appears on the screen edge. Tap **Preview Orb States** in the app (or long-press the orb) to cycle all 7 morphing reactions without an API key.
 
 Tap **Check local agent** in the app; it should report
 `Agent online on 127.0.0.1:8765`.
@@ -95,7 +96,7 @@ Binds only to `127.0.0.1:8765`.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | `{"ok":true,"version":"0.2.0","accessibility":true,"dry_run":false}` |
+| `GET` | `/health` | `{"ok":true,"version":"0.3.0","accessibility":true,"dry_run":false}` |
 | `GET` | `/screen` | Same as `read_screen`: visible labels, bounds, centers, clickable/editable flags. |
 | `GET` | `/voice?since=<ts>` | Poll the last queued non-instant voice transcript. |
 | `POST` | `/command` | Run an action (JSON body). |
@@ -209,7 +210,7 @@ and runs whatever non-instant phrases were spoken.
 
 ## MCP server (`android_mcp.py`)
 
-Zero-dependency MCP stdio server (v0.2.0, HTTP transport to the app):
+Zero-dependency MCP stdio server (v0.3.0, HTTP transport to the app):
 
 ```bash
 python3 ~/freefall-mobile/android_mcp.py            # MCP stdio server
@@ -241,9 +242,9 @@ so builds are small and fast.
 
 1. Python syntax + instant-command/safety smoke test.
 2. Debug APK build on `ubuntu-latest` with JDK 17 and the Android SDK.
-3. Uploads artifact `freefall-mobile-v0.2.0-debug-apk`.
-4. On `main` / manual runs, publishes `freefall-mobile-v0.2.0-debug.apk` to the
-   **v0.2.0** GitHub Release for direct public download.
+3. Uploads artifact `freefall-mobile-v0.3.0-debug-apk`.
+4. On `main` / manual runs, publishes `freefall-mobile-v0.3.0-debug.apk` to the
+   **v0.3.0** GitHub Release for direct public download.
 
 ## Repository layout
 
@@ -252,7 +253,7 @@ freefall-mobile/
 ├── .github/workflows/build_apk.yml
 ├── .env.example            # committed template (no secrets)
 ├── .gitignore              # ignores .env, build outputs, APKs
-├── android_mcp.py          # MCP stdio server v0.2.0 (HTTP transport)
+├── android_mcp.py          # MCP stdio server v0.3.0 (HTTP transport)
 ├── brain_bridge.py         # Termux bridge: instant + 3-tier failover
 ├── app/
 │   ├── build.gradle

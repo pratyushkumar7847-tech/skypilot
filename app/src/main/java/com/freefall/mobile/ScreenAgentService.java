@@ -303,7 +303,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.2.0");
+        o.put("version", "0.3.0");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);

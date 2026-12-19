@@ -5,7 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
@@ -16,6 +19,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -27,8 +31,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -39,26 +41,30 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Floating side-bubble + microphone.
+ * Floating side-bubble + living jelly orb mascot.
  *
- * A small draggable mic bubble overlay that docks to the nearest screen edge.
- * Tapping it starts on-device speech recognition; the transcript is sent to
- * the local agent endpoint (POST /voice) which runs instant commands directly
- * and queues everything else for the Termux brain bridge. Risky actions pop
- * a confirm/cancel overlay on the phone, never silently acting.
+ * A compact draggable JellyOrbView overlay that docks to the nearest screen
+ * edge. Tapping it starts on-device speech recognition; the transcript is
+ * sent to the local agent endpoint (POST /voice) which runs instant commands
+ * directly and queues everything else for the Termux brain bridge. Risky
+ * actions pop a confirm/cancel overlay on the phone, never silently acting.
+ * The orb morphs through its 7 live states as commands move through the agent.
  */
 public class OverlayService extends Service {
     private static final String TAG = "SkyPilotOverlay";
     private static final String CHANNEL_ID = "freefall_overlay";
     private static final int NOTIFICATION_ID = 1001;
     private static final int REQ_RECORD_AUDIO = 11;
+    public static final String ACTION_PREVIEW_STATE = "com.freefall.mobile.action.PREVIEW_STATE";
+    public static final String EXTRA_ORB_STATE = "orb_state";
 
     private WindowManager windowManager;
-    private FrameLayout bubble;
+    private JellyOrbView bubble;
     private WindowManager.LayoutParams bubbleParams;
     private LinearLayout confirmPanel;
     private SpeechRecognizer speechRecognizer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private boolean screenReceiverRegistered = false;
 
     private boolean listening = false;
     private int bubbleSize;
@@ -66,16 +72,34 @@ public class OverlayService extends Service {
     private int screenWidth;
     private int screenHeight;
 
+    private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null || bubble == null) {
+                return;
+            }
+            boolean interactive = !Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+            bubble.setScreenInteractive(interactive);
+        }
+    };
+
+    private final Runnable readScreenReset = () -> {
+        if (bubble != null && bubble.getState() == JellyOrbView.State.READ_SCREEN) {
+            setOrbState(JellyOrbView.State.IDLE);
+        }
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        bubbleSize = dp(58);
+        bubbleSize = dp(84);
         edgeMargin = dp(6);
         readScreenSize();
         createNotificationChannel();
         startAsForeground();
         addBubble();
+        registerScreenReceiver();
         setupSpeech();
     }
 
@@ -83,6 +107,15 @@ public class OverlayService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (bubble == null) {
             addBubble();
+        }
+        if (intent != null && ACTION_PREVIEW_STATE.equals(intent.getAction())) {
+            String stateName = intent.getStringExtra(EXTRA_ORB_STATE);
+            if (stateName != null) {
+                try {
+                    setOrbState(JellyOrbView.State.valueOf(stateName));
+                } catch (Exception ignored) {
+                }
+            }
         }
         return START_STICKY;
     }
@@ -108,7 +141,9 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(readScreenReset);
         removeConfirm();
+        unregisterScreenReceiver();
         if (speechRecognizer != null) {
             try {
                 speechRecognizer.destroy();
@@ -117,12 +152,14 @@ public class OverlayService extends Service {
             speechRecognizer = null;
         }
         if (bubble != null) {
+            bubble.releaseAnimations();
             try {
                 windowManager.removeView(bubble);
             } catch (Exception ignored) {
             }
             bubble = null;
         }
+        mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
 
@@ -136,7 +173,7 @@ public class OverlayService extends Service {
             }
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID, "SkyPilot floating mic", NotificationManager.IMPORTANCE_LOW);
-            channel.setDescription("Keeps the SkyPilot mic bubble ready for voice commands.");
+            channel.setDescription("Keeps the SkyPilot jelly orb ready for voice commands.");
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
@@ -155,7 +192,7 @@ public class OverlayService extends Service {
         Notification notification = builder
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("SkyPilot")
-                .setContentText("Tap the side bubble to talk")
+                .setContentText("Tap the jelly orb to talk")
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .build();
@@ -175,33 +212,44 @@ public class OverlayService extends Service {
         screenHeight = dm.heightPixels > 0 ? dm.heightPixels : 1920;
     }
 
-    private GradientDrawable bubbleBackground(boolean active) {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        if (active) {
-            bg.setColors(new int[]{0xFFDC2626, 0xFFEA580C});
-        } else {
-            bg.setColors(new int[]{0xFF0F766E, 0xFF0D9488});
+    private void registerScreenReceiver() {
+        if (screenReceiverRegistered) {
+            return;
         }
-        bg.setOrientation(GradientDrawable.Orientation.TL_BR);
-        return bg;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenReceiver, filter);
+            }
+            screenReceiverRegistered = true;
+        } catch (Exception e) {
+            Log.w(TAG, "cannot register screen receiver", e);
+        }
+    }
+
+    private void unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) {
+            return;
+        }
+        try {
+            unregisterReceiver(screenReceiver);
+        } catch (Exception ignored) {
+        }
+        screenReceiverRegistered = false;
     }
 
     private void addBubble() {
         if (bubble != null) {
             return;
         }
-        bubble = new FrameLayout(this);
-        bubble.setBackground(bubbleBackground(false));
-        bubble.setElevation(dp(10));
-
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.drawable.ic_mic);
-        int iconSize = dp(28);
-        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(iconSize, iconSize);
-        iconLp.gravity = Gravity.CENTER;
-        bubble.addView(icon, iconLp);
-        bubble.setContentDescription("SkyPilot voice mic. Tap to speak.");
+        bubble = new JellyOrbView(this);
+        bubble.setClickable(true);
+        bubble.setContentDescription(
+                "SkyPilot jelly orb. Tap to speak, drag to an edge, long-press to preview states.");
 
         int type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         bubbleParams = new WindowManager.LayoutParams(
@@ -252,8 +300,13 @@ public class OverlayService extends Service {
                     }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        if (!moved && System.currentTimeMillis() - downTime < 450) {
-                            onBubbleTapped();
+                        long held = System.currentTimeMillis() - downTime;
+                        if (!moved) {
+                            if (held >= 550) {
+                                cycleOrbPreview();
+                            } else {
+                                onBubbleTapped();
+                            }
                         } else {
                             snapToEdge();
                         }
@@ -263,6 +316,10 @@ public class OverlayService extends Service {
                 }
             }
         });
+
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean interactive = pm == null || pm.isInteractive();
+        bubble.setScreenInteractive(interactive);
 
         try {
             windowManager.addView(bubble, bubbleParams);
@@ -287,6 +344,18 @@ public class OverlayService extends Service {
         }
     }
 
+    private void setOrbState(JellyOrbView.State state) {
+        if (bubble != null) {
+            bubble.setState(state);
+        }
+    }
+
+    private void cycleOrbPreview() {
+        if (bubble != null) {
+            bubble.cycleState();
+        }
+    }
+
     private void onBubbleTapped() {
         if (listening) {
             return;
@@ -305,7 +374,7 @@ public class OverlayService extends Service {
             return;
         }
         listening = true;
-        setBubbleActive(true);
+        setOrbState(JellyOrbView.State.LISTENING);
         toast("Listening...");
         try {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -319,14 +388,8 @@ public class OverlayService extends Service {
         } catch (Exception e) {
             Log.e(TAG, "speech start failed", e);
             listening = false;
-            setBubbleActive(false);
+            setOrbState(JellyOrbView.State.ERROR);
             toast("Speech recognition failed to start");
-        }
-    }
-
-    private void setBubbleActive(boolean active) {
-        if (bubble != null) {
-            bubble.setBackground(bubbleBackground(active));
         }
     }
 
@@ -361,7 +424,7 @@ public class OverlayService extends Service {
                 @Override
                 public void onError(int error) {
                     listening = false;
-                    setBubbleActive(false);
+                    setOrbState(JellyOrbView.State.ERROR);
                     String message;
                     switch (error) {
                         case SpeechRecognizer.ERROR_NO_MATCH:
@@ -389,10 +452,10 @@ public class OverlayService extends Service {
                 @Override
                 public void onResults(android.os.Bundle results) {
                     listening = false;
-                    setBubbleActive(false);
                     ArrayList<String> matches = results == null ? null
                             : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     if (matches == null || matches.isEmpty() || matches.get(0).trim().isEmpty()) {
+                        setOrbState(JellyOrbView.State.ERROR);
                         toast("Didn't catch that");
                         return;
                     }
@@ -417,6 +480,7 @@ public class OverlayService extends Service {
 
     private void sendVoice(final String text) {
         toast("Heard: " + text);
+        setOrbState(JellyOrbView.State.THINKING);
         new Thread(() -> {
             JSONObject resp;
             try {
@@ -434,10 +498,12 @@ public class OverlayService extends Service {
 
     private void handleVoiceResponse(String transcript, JSONObject resp) {
         if (resp == null) {
+            setOrbState(JellyOrbView.State.ERROR);
             toast("Screen Agent not reachable - enable SkyPilot Screen Agent in Accessibility");
             return;
         }
         if (resp.optBoolean("needs_confirmation", false)) {
+            setOrbState(JellyOrbView.State.SAFETY_ALERT);
             String action = resp.optString("action", "");
             String target = resp.optString("text", transcript);
             String reason = resp.optString("reason", "risky action");
@@ -447,10 +513,19 @@ public class OverlayService extends Service {
             return;
         }
         if (resp.optBoolean("queued", false)) {
+            setOrbState(JellyOrbView.State.THINKING);
             toast("Sent to brain: " + transcript);
             return;
         }
         if (resp.optBoolean("ok", false)) {
+            String action = resp.optString("action", "");
+            if ("read_screen".equals(action)) {
+                mainHandler.removeCallbacks(readScreenReset);
+                setOrbState(JellyOrbView.State.READ_SCREEN);
+                mainHandler.postDelayed(readScreenReset, 2400L);
+            } else {
+                setOrbState(JellyOrbView.State.DONE);
+            }
             if (resp.optBoolean("dry_run", false)) {
                 toast("Dry run: would " + resp.optString("would_run", resp.optString("action", "act")));
             } else {
@@ -458,6 +533,7 @@ public class OverlayService extends Service {
             }
             return;
         }
+        setOrbState(JellyOrbView.State.ERROR);
         String error = resp.optString("error", "command failed");
         toast("SkyPilot: " + error);
     }
@@ -466,6 +542,7 @@ public class OverlayService extends Service {
                              final int x, final int y) {
         mainHandler.post(() -> {
             removeConfirm();
+            setOrbState(JellyOrbView.State.SAFETY_ALERT);
             LinearLayout box = new LinearLayout(this);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(dp(18), dp(16), dp(18), dp(12));
@@ -509,6 +586,7 @@ public class OverlayService extends Service {
 
             cancel.setOnClickListener(v -> {
                 removeConfirm();
+                setOrbState(JellyOrbView.State.IDLE);
                 toast("Cancelled");
             });
             confirm.setOnClickListener(v -> {
@@ -545,6 +623,7 @@ public class OverlayService extends Service {
     }
 
     private void executeConfirmed(final String action, final String text, final int x, final int y) {
+        setOrbState(JellyOrbView.State.THINKING);
         new Thread(() -> {
             JSONObject resp;
             try {
@@ -564,12 +643,15 @@ public class OverlayService extends Service {
             final JSONObject finalResp = resp;
             mainHandler.post(() -> {
                 if (finalResp == null) {
+                    setOrbState(JellyOrbView.State.ERROR);
                     toast("Screen Agent not reachable");
                 } else if (finalResp.optBoolean("ok", false)) {
+                    setOrbState(JellyOrbView.State.DONE);
                     toast(finalResp.optBoolean("dry_run", false)
                             ? "Dry run: would " + finalResp.optString("would_run", action)
                             : "Confirmed and done: " + action);
                 } else {
+                    setOrbState(JellyOrbView.State.ERROR);
                     toast("Failed: " + finalResp.optString("error", "unknown error"));
                 }
             });

@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"

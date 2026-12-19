@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.2.0 Termux brain bridge.
+"""Freefall-Mobile v0.3.0 Termux brain bridge.
 
 Turns a spoken or typed request into a phone action using:
 
@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-2.5-flash"

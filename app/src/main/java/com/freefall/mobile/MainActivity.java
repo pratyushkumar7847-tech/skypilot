@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -22,16 +23,18 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 /**
- * SkyPilot-Mobile v0.2.0 setup screen.
+ * SkyPilot-Mobile v0.3.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
- * the screen agent on 127.0.0.1:8765 and the floating mic bubble.
+ * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 42;
     private TextView statusView;
     private TextView agentView;
     private TextView bubbleView;
+    private JellyOrbView previewOrb;
+    private TextView previewLabel;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -65,7 +68,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v0.2.0 \u2022 on-device screen agent + floating mic\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v0.3.0 \u2022 on-device screen agent + morphing jelly orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -104,12 +107,30 @@ public class MainActivity extends Activity {
         accHint.setPadding(dp(2), dp(2), dp(2), dp(12));
         root.addView(accHint);
 
-        addSectionLabel(root, "2. Floating mic bubble");
+        addSectionLabel(root, "2. Floating jelly orb");
         bubbleView = new TextView(this);
         bubbleView.setTextSize(13);
         bubbleView.setTextColor(0xFF334155);
         bubbleView.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(bubbleView);
+
+        LinearLayout previewRow = new LinearLayout(this);
+        previewRow.setOrientation(LinearLayout.HORIZONTAL);
+        previewRow.setGravity(Gravity.CENTER_VERTICAL);
+        previewOrb = new JellyOrbView(this);
+        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(84), dp(84));
+        orbLp.rightMargin = dp(12);
+        previewRow.addView(previewOrb, orbLp);
+        previewLabel = new TextView(this);
+        previewLabel.setText("Live orb preview: IDLE\nCycle all 7 states instantly -\nno API key or Termux needed.");
+        previewLabel.setTextSize(13);
+        previewLabel.setTextColor(0xFF475569);
+        previewLabel.setLineSpacing(dp(2), 1f);
+        previewRow.addView(previewLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(previewRow, matchWrap(0, 0, 0, dp(10)));
+
+        addButton(root, "Preview Orb States (cycle all 7)", v -> previewNextOrbState());
         addButton(root, "Start floating bubble", v -> startBubble());
         addButton(root, "Stop floating bubble", v -> {
             stopService(new Intent(this, OverlayService.class));
@@ -117,9 +138,10 @@ public class MainActivity extends Activity {
             refreshStatus();
         });
         TextView bubbleHint = new TextView(this);
-        bubbleHint.setText("Tap the docked mic bubble, say \u201cscroll down\u201d, \u201ctap Settings\u201d, "
+        bubbleHint.setText("Tap the docked jelly orb, say \u201cscroll down\u201d, \u201ctap Settings\u201d, "
                 + "\u201ctap 540 1200\u201d, \u201cback\u201d, \u201chome\u201d, \u201cread screen\u201d or \u201ctype hello\u201d. "
-                + "Anything else is queued for the Termux brain. Risky actions ask for confirmation on screen.");
+                + "Anything else is queued for the Termux brain. Risky actions ask for confirmation on screen. "
+                + "Long-press the floating orb to cycle its 7 live states.");
         bubbleHint.setTextSize(13);
         bubbleHint.setTextColor(0xFF64748B);
         bubbleHint.setPadding(dp(2), dp(2), dp(2), dp(12));
@@ -209,8 +231,28 @@ public class MainActivity extends Activity {
         sb.append("\u2022 Floating bubble: ").append(running ? "running" : "stopped");
         statusView.setText(sb.toString());
         bubbleView.setText(running
-                ? "Bubble is active. Drag it to an edge; tap it to talk."
-                : "Bubble is not running. Start it below.");
+                ? "Orb is active. Drag it to an edge; tap to talk, long-press to preview states."
+                : "Orb is not running. Start it below or use the live preview above.");
+    }
+
+    private void previewNextOrbState() {
+        if (previewOrb == null) {
+            return;
+        }
+        JellyOrbView.State state = previewOrb.cycleState();
+        if (previewLabel != null) {
+            previewLabel.setText("Live orb preview: " + state.name()
+                    + "\nCycle all 7 states instantly -\nno API key or Termux needed.");
+        }
+        if (isBubbleRunning()) {
+            try {
+                Intent update = new Intent(this, OverlayService.class);
+                update.setAction(OverlayService.ACTION_PREVIEW_STATE);
+                update.putExtra(OverlayService.EXTRA_ORB_STATE, state.name());
+                startService(update);
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private boolean isAccessibilityEnabled() {
