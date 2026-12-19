@@ -8,6 +8,7 @@ public final class Prefs {
     private static final String FILE = "freefall_mobile";
     private static final String KEY_DRY_RUN = "dry_run";
     private static final String KEY_CONTINUOUS_MIC = "continuous_mic";
+    private static final String KEY_VOICE_REPLIES = "voice_replies";
 
     private Prefs() {
     }
@@ -34,6 +35,19 @@ public final class Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_CONTINUOUS_MIC, enabled)
+                .apply();
+    }
+
+    /** Spoken voice replies (Gemini TTS with built-in TTS fallback). Default ON. */
+    public static boolean isVoiceRepliesEnabled(Context context) {
+        SharedPreferences sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        return sp.getBoolean(KEY_VOICE_REPLIES, true);
+    }
+
+    public static void setVoiceRepliesEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_VOICE_REPLIES, enabled)
                 .apply();
     }
 }

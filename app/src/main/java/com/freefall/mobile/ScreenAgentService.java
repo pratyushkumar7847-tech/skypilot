@@ -8,12 +8,18 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.ColorSpace;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import android.util.DisplayMetrics;
+import android.view.Display;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -355,7 +361,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.4.1");
+        o.put("version", "0.5.0");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
@@ -1208,6 +1214,136 @@ public class ScreenAgentService extends AccessibilityService {
             Thread.currentThread().interrupt();
         }
         return ok[0];
+    }
+
+    // ------------------------------------------------------------ screenshot
+
+    /**
+     * Captures the current display through AccessibilityService.takeScreenshot
+     * on Android 11+ (API 30+) with no MediaProjection dialog and no root.
+     * Returns a resized JPEG (max 720px wide, quality 70) as base64, or "" on
+     * older Android versions or when capture fails/times out so callers can
+     * gracefully fall back to text-only screen reading.
+     */
+    public static String captureScreenshotBase64() {
+        final ScreenAgentService svc = instance;
+        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return "";
+        }
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] result = new String[]{""};
+        final Runnable capture = () -> {
+            try {
+                svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.workers,
+                        new AccessibilityService.TakeScreenshotCallback() {
+                            @Override
+                            public void onSuccess(AccessibilityService.ScreenshotResult screenshot) {
+                                try {
+                                    result[0] = encodeScreenshotJpeg(screenshot);
+                                } catch (Throwable t) {
+                                    Log.w(TAG, "screenshot encode failed", t);
+                                } finally {
+                                    latch.countDown();
+                                }
+                            }
+
+                            @Override
+                            public void onFailure(int errorCode) {
+                                Log.w(TAG, "takeScreenshot failed: " + errorCode);
+                                latch.countDown();
+                            }
+                        });
+            } catch (Throwable t) {
+                Log.w(TAG, "takeScreenshot unavailable", t);
+                latch.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            capture.run();
+        } else {
+            svc.mainHandler.post(capture);
+        }
+        try {
+            if (!latch.await(4, TimeUnit.SECONDS)) {
+                Log.w(TAG, "screenshot timed out");
+                return "";
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "";
+        }
+        return result[0];
+    }
+
+    private static String encodeScreenshotJpeg(AccessibilityService.ScreenshotResult screenshot) {
+        HardwareBuffer buffer = null;
+        Bitmap hardwareBitmap = null;
+        Bitmap softwareBitmap = null;
+        Bitmap scaledBitmap = null;
+        try {
+            buffer = screenshot.getHardwareBuffer();
+            if (buffer == null) {
+                return "";
+            }
+            ColorSpace colorSpace = screenshot.getColorSpace();
+            if (colorSpace == null) {
+                colorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
+            }
+            hardwareBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
+            if (hardwareBitmap == null) {
+                return "";
+            }
+            softwareBitmap = hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false);
+            if (softwareBitmap == null) {
+                return "";
+            }
+            int width = softwareBitmap.getWidth();
+            int height = softwareBitmap.getHeight();
+            if (width <= 0 || height <= 0) {
+                return "";
+            }
+            Bitmap output = softwareBitmap;
+            if (width > 720) {
+                int targetHeight = Math.max(1, Math.round(height * (720f / (float) width)));
+                scaledBitmap = Bitmap.createScaledBitmap(softwareBitmap, 720, targetHeight, true);
+                if (scaledBitmap != null) {
+                    output = scaledBitmap;
+                }
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (!output.compress(Bitmap.CompressFormat.JPEG, 70, out)) {
+                return "";
+            }
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Throwable t) {
+            Log.w(TAG, "screenshot encode failed", t);
+            return "";
+        } finally {
+            if (scaledBitmap != null && scaledBitmap != softwareBitmap) {
+                try {
+                    scaledBitmap.recycle();
+                } catch (Exception ignored) {
+                }
+            }
+            if (softwareBitmap != null) {
+                try {
+                    softwareBitmap.recycle();
+                } catch (Exception ignored) {
+                }
+            }
+            if (hardwareBitmap != null) {
+                try {
+                    hardwareBitmap.recycle();
+                } catch (Exception ignored) {
+                }
+            }
+            if (buffer != null) {
+                try {
+                    buffer.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     // --------------------------------------------------------------- helpers
