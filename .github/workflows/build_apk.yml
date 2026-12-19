@@ -90,36 +90,37 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: freefall-mobile-v0.4.1-debug-apk
+          name: freefall-mobile-v0.5.0-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Rename APK for release
         if: github.event_name != 'pull_request'
-        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.4.1-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.5.0-debug.apk
 
       - name: Publish GitHub Release with APK
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.1
-          name: Freefall-Mobile v0.4.1
+          tag_name: v0.5.0
+          name: Freefall-Mobile v0.5.0
           body: |
-            Freefall-Mobile v0.4.1 debug APK built by GitHub Actions.
+            Freefall-Mobile v0.5.0 debug APK built by GitHub Actions.
 
-            - Fixed SecureVault Android Keystore AES/GCM save/persist + clear toasts
-            - Test Gemini Key button (gemini-2.5-flash, Key 1 -> Key 2 failover)
-            - Sticky dictation mode + append-at-cursor typing with clipboard fallback
-            - Muted restart beep, longer silence window, notification STOP MIC action
-            - Instant open/launch <app> / <app> kholo / <app> open karo launcher
-            - Local bearer token auth on /screen, /command and /voice (/health open)
-
-            - Continuous hands-free mic mode with 400ms recovery backoff
-            - Indian-English + Hinglish voice aliases with 5-result candidate matching
-            - Encrypted on-device API key vault (Android Keystore AES/GCM + optional PIN lock)
-            - Direct Gemini HTTPS failover (Key 1 -> Key 2) when Termux bridge is unreachable
-            - Safety confirmation gate + dry-run support preserved
+            - Smart dual-mode Gemini brain (gemini-3.5-flash-lite, Key 1 -> Key 2 failover):
+              answers questions in natural Hindi/Hinglish spoken "reply" + phone actions
+            - Optional resized JPEG screenshot attached for screen questions
+              ("ye kya hai", "screen", "photo", "image", "dekho", "explain")
+            - Built-in Screen Capture via AccessibilityService.takeScreenshot on Android 11+
+              (no MediaProjection popup, no root; text-only fallback on older Android)
+            - Spoken replies with Gemini TTS (gemini-2.5-flash-preview-tts, Aoede, 24kHz PCM
+              via AudioTrack) and instant Android TextToSpeech hi-IN/en-IN fallback
+            - SpeechRecognizer pauses while speaking and resumes continuous listening cleanly
+            - Dismissible translucent reply bubble near the orb (~6 seconds)
+            - Auto-hide edge peek: after 5s IDLE the orb tucks into a 12dp 35% alpha edge tab;
+              tapping the tab slides the orb back out and starts listening
+            - Voice replies toggle in Section 5; existing Sections 1-4 UI unchanged
 
             Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions inside the app.
-          files: freefall-mobile-v0.4.1-debug.apk
+          files: freefall-mobile-v0.5.0-debug-apk
           make_latest: true

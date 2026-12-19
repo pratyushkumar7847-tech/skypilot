@@ -1,5 +1,8 @@
 package com.freefall.mobile;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -32,11 +35,13 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -61,6 +66,11 @@ public class OverlayService extends Service {
     private static final int NOTIFICATION_ID = 1001;
     private static final int REQ_RECORD_AUDIO = 11;
     private static final long RESTART_BACKOFF_MS = 400L;
+    private static final long IDLE_TUCK_DELAY_MS = 5000L;
+    private static final long DONE_AUTO_RETURN_MS = 1900L;
+    private static final long REPLY_BUBBLE_MS = 6000L;
+    private static final int PEEK_WIDTH_DP = 12;
+    private static final int PEEK_HEIGHT_DP = 52;
     public static final String ACTION_PREVIEW_STATE = "com.freefall.mobile.action.PREVIEW_STATE";
     public static final String ACTION_STOP_MIC = "com.freefall.mobile.action.STOP_MIC";
     public static final String EXTRA_ORB_STATE = "orb_state";
@@ -77,6 +87,15 @@ public class OverlayService extends Service {
     private boolean continuousListening = false;
     private boolean sessionActive = false;
     private boolean dictationMode = false;
+    private boolean speaking = false;
+    private boolean tucked = false;
+    private boolean tuckedOnLeft = false;
+    private VoiceSpeaker voiceSpeaker;
+    private ValueAnimator slideAnimator;
+    private View edgeTab;
+    private WindowManager.LayoutParams edgeTabParams;
+    private TextView replyBubbleView;
+    private WindowManager.LayoutParams replyBubbleParams;
     private int savedNotificationVolume = -1;
     private int savedSystemVolume = -1;
     private int bubbleSize;
@@ -85,7 +104,8 @@ public class OverlayService extends Service {
     private int screenHeight;
 
     private final Runnable restartListeningRunnable = () -> {
-        if (sessionActive && (continuousListening || dictationMode) && !listening) {
+        if (sessionActive && (continuousListening || dictationMode)
+                && !listening && !speaking && !tucked) {
             startListening(false);
         }
     };
@@ -121,15 +141,9 @@ public class OverlayService extends Service {
         }
     };
 
-    private final Runnable readScreenReset = () -> {
-        if (bubble != null && bubble.getState() == JellyOrbView.State.READ_SCREEN) {
-            if (sessionActive && continuousListening) {
-                setOrbState(JellyOrbView.State.LISTENING);
-            } else {
-                setOrbState(JellyOrbView.State.IDLE);
-            }
-        }
-    };
+    private final Runnable idleTuckRunnable = () -> maybeTuckOrb();
+
+    private final Runnable hideReplyRunnable = () -> removeReplyBubble();
 
     @Override
     public void onCreate() {
@@ -143,6 +157,7 @@ public class OverlayService extends Service {
         addBubble();
         registerScreenReceiver();
         setupSpeech();
+        voiceSpeaker = new VoiceSpeaker(this);
     }
 
     @Override
@@ -158,7 +173,11 @@ public class OverlayService extends Service {
             String stateName = intent.getStringExtra(EXTRA_ORB_STATE);
             if (stateName != null) {
                 try {
-                    setOrbState(JellyOrbView.State.valueOf(stateName));
+                    JellyOrbView.State preview = JellyOrbView.State.valueOf(stateName);
+                    if (tucked) {
+                        untuckOrb(false);
+                    }
+                    setOrbState(preview);
                 } catch (Exception ignored) {
                 }
             }
@@ -176,11 +195,16 @@ public class OverlayService extends Service {
         super.onConfigurationChanged(newConfig);
         readScreenSize();
         if (bubble != null && bubbleParams != null) {
-            bubbleParams.x = clamp(bubbleParams.x, 0, Math.max(0, screenWidth - bubbleSize));
-            bubbleParams.y = clamp(bubbleParams.y, 0, Math.max(0, screenHeight - bubbleSize));
-            try {
-                windowManager.updateViewLayout(bubble, bubbleParams);
-            } catch (Exception ignored) {
+            if (tucked) {
+                bubbleParams.x = tuckedOnLeft ? -bubbleSize : screenWidth;
+                bubbleParams.y = clamp(bubbleParams.y, 0, Math.max(0, screenHeight - bubbleSize));
+                updateBubbleLayout();
+                removeEdgeTab();
+                showEdgeTab(tuckedOnLeft);
+            } else {
+                bubbleParams.x = clamp(bubbleParams.x, 0, Math.max(0, screenWidth - bubbleSize));
+                bubbleParams.y = clamp(bubbleParams.y, 0, Math.max(0, screenHeight - bubbleSize));
+                updateBubbleLayout();
             }
         }
     }
@@ -190,14 +214,23 @@ public class OverlayService extends Service {
         continuousListening = false;
         sessionActive = false;
         listening = false;
+        speaking = false;
         dictationMode = false;
+        cancelIdleTuck();
+        cancelSlideAnimation();
         mainHandler.removeCallbacks(restartListeningRunnable);
         mainHandler.removeCallbacks(restoreVolumeRunnable);
         if (savedNotificationVolume >= 0 || savedSystemVolume >= 0) {
             restoreVolumeRunnable.run();
         }
-        mainHandler.removeCallbacks(readScreenReset);
+        mainHandler.removeCallbacks(hideReplyRunnable);
+        if (voiceSpeaker != null) {
+            voiceSpeaker.shutdown();
+            voiceSpeaker = null;
+        }
         removeConfirm();
+        removeReplyBubble();
+        removeEdgeTab();
         unregisterScreenReceiver();
         if (speechRecognizer != null) {
             try {
@@ -340,6 +373,7 @@ public class OverlayService extends Service {
                         startY = bubbleParams.y;
                         downTime = System.currentTimeMillis();
                         moved = false;
+                        cancelIdleTuck();
                         return true;
                     case MotionEvent.ACTION_MOVE: {
                         float dx = event.getRawX() - downRawX;
@@ -352,16 +386,17 @@ public class OverlayService extends Service {
                                     Math.max(0, screenWidth - bubbleSize));
                             bubbleParams.y = clamp(startY + (int) dy, 0,
                                     Math.max(0, screenHeight - bubbleSize));
-                            try {
-                                windowManager.updateViewLayout(bubble, bubbleParams);
-                            } catch (Exception ignored) {
-                            }
+                            updateBubbleLayout();
                         }
                         return true;
                     }
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         long held = System.currentTimeMillis() - downTime;
+                        if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                            scheduleIdleTuckForCurrentState();
+                            return true;
+                        }
                         if (!moved) {
                             if (held >= 550) {
                                 cycleOrbPreview();
@@ -370,6 +405,7 @@ public class OverlayService extends Service {
                             }
                         } else {
                             snapToEdge();
+                            scheduleIdleTuckForCurrentState();
                         }
                         return true;
                     default:
@@ -388,7 +424,9 @@ public class OverlayService extends Service {
             Log.e(TAG, "cannot add bubble (overlay permission?)", e);
             bubble = null;
             toast("Overlay permission missing - open SkyPilot");
+            return;
         }
+        scheduleIdleTuck();
     }
 
     private void snapToEdge() {
@@ -399,25 +437,48 @@ public class OverlayService extends Service {
         int center = bubbleParams.x + bubbleSize / 2;
         bubbleParams.x = center < screenWidth / 2 ? edgeMargin : maxX;
         bubbleParams.y = clamp(bubbleParams.y, dp(8), Math.max(dp(8), screenHeight - bubbleSize - dp(8)));
-        try {
-            windowManager.updateViewLayout(bubble, bubbleParams);
-        } catch (Exception ignored) {
-        }
+        updateBubbleLayout();
     }
 
     private void setOrbState(JellyOrbView.State state) {
         if (bubble != null) {
             bubble.setState(state);
         }
+        mainHandler.removeCallbacks(idleTuckRunnable);
+        if (tucked || bubble == null) {
+            return;
+        }
+        scheduleIdleTuckForCurrentState();
+    }
+
+    private void scheduleIdleTuckForCurrentState() {
+        if (tucked || bubble == null) {
+            return;
+        }
+        JellyOrbView.State state = bubble.getState();
+        if (state == JellyOrbView.State.IDLE) {
+            scheduleIdleTuck();
+        } else if (state == JellyOrbView.State.DONE || state == JellyOrbView.State.ERROR) {
+            mainHandler.postDelayed(idleTuckRunnable, DONE_AUTO_RETURN_MS + IDLE_TUCK_DELAY_MS);
+        }
     }
 
     private void cycleOrbPreview() {
         if (bubble != null) {
             bubble.cycleState();
+            mainHandler.removeCallbacks(idleTuckRunnable);
+            if (!tucked) {
+                scheduleIdleTuckForCurrentState();
+            }
         }
     }
 
     private void onBubbleTapped() {
+        cancelIdleTuck();
+        if (tucked) {
+            untuckOrb(true);
+            return;
+        }
         if (sessionActive) {
             stopListeningSession();
             return;
@@ -446,14 +507,20 @@ public class OverlayService extends Service {
         sessionActive = false;
         continuousListening = false;
         listening = false;
+        speaking = false;
         dictationMode = false;
+        if (voiceSpeaker != null) {
+            voiceSpeaker.stop();
+        }
+        cancelIdleTuck();
+        cancelSlideAnimation();
         mainHandler.removeCallbacks(restartListeningRunnable);
-        mainHandler.removeCallbacks(readScreenReset);
         mainHandler.removeCallbacks(restoreVolumeRunnable);
         if (savedNotificationVolume >= 0 || savedSystemVolume >= 0) {
             restoreVolumeRunnable.run();
         }
         removeConfirm();
+        removeReplyBubble();
         if (speechRecognizer != null) {
             try {
                 speechRecognizer.cancel();
@@ -465,9 +532,10 @@ public class OverlayService extends Service {
     }
 
     private void startListening(boolean announce) {
-        if (!sessionActive || listening) {
+        if (!sessionActive || listening || speaking) {
             return;
         }
+        cancelIdleTuck();
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             toast("Microphone permission needed - opening SkyPilot");
@@ -627,7 +695,7 @@ public class OverlayService extends Service {
 
                 @Override
                 public void onError(int error) {
-                    if (!sessionActive) {
+                    if (!sessionActive || speaking || !listening) {
                         return;
                     }
                     listening = false;
@@ -676,7 +744,7 @@ public class OverlayService extends Service {
 
                 @Override
                 public void onResults(android.os.Bundle results) {
-                    if (!sessionActive) {
+                    if (!sessionActive || speaking || !listening) {
                         return;
                     }
                     listening = false;
@@ -834,9 +902,35 @@ public class OverlayService extends Service {
 
     private void handleDirectDecision(String transcript, JSONObject decision) {
         String action = decision.optString("action", "").trim();
+        String reply = decision.optString("reply", "").trim();
+        if ("reply".equals(action)) {
+            if (reply.isEmpty()) {
+                reply = decision.optString("target", "").trim();
+            }
+            if (reply.isEmpty()) {
+                reply = "Theek hai.";
+            }
+            setOrbState(JellyOrbView.State.DONE);
+            speakReplyAndContinue(reply);
+            return;
+        }
         JSONObject params = decision.optJSONObject("params");
         if (params == null) {
             params = new JSONObject();
+            try {
+                String target = decision.optString("target", "").trim();
+                if ("tap_text".equals(action) || "type_text".equals(action)) {
+                    params.put("text", target.isEmpty()
+                            ? decision.optString("text", "") : target);
+                } else if ("open_app".equals(action)) {
+                    params.put("app", target.isEmpty()
+                            ? decision.optString("app", "") : target);
+                } else if ("tap_xy".equals(action)) {
+                    params.put("x", decision.optInt("x", -1));
+                    params.put("y", decision.optInt("y", -1));
+                }
+            } catch (Exception ignored) {
+            }
         }
         String text = params.optString("text", "");
         String risk = SafetyGate.riskReason(action, text);
@@ -847,6 +941,7 @@ public class OverlayService extends Service {
         }
         final String finalAction = action;
         final JSONObject finalParams = params;
+        final String finalReply = reply;
         new Thread(() -> {
             JSONObject resp;
             try {
@@ -874,12 +969,16 @@ public class OverlayService extends Service {
                     continueAfterTurn(RESTART_BACKOFF_MS);
                     return;
                 }
-                handleVoiceResponse(transcript, finalResp);
+                handleVoiceResponse(transcript, finalResp, finalReply);
             });
         }, "freefall-gemini-command").start();
     }
 
     private void handleVoiceResponse(String transcript, JSONObject resp) {
+        handleVoiceResponse(transcript, resp, "");
+    }
+
+    private void handleVoiceResponse(String transcript, JSONObject resp, String spokenHint) {
         if (resp == null) {
             setOrbState(JellyOrbView.State.ERROR);
             toast("Screen Agent not reachable - enable SkyPilot Screen Agent in Accessibility");
@@ -902,27 +1001,398 @@ public class OverlayService extends Service {
             continueAfterTurn(RESTART_BACKOFF_MS);
             return;
         }
+        String hint = spokenHint == null ? "" : spokenHint.trim();
+        if (hint.isEmpty()) {
+            hint = resp.optString("reply", "").trim();
+        }
         if (resp.optBoolean("ok", false)) {
             String action = resp.optString("action", "");
             if ("read_screen".equals(action)) {
-                mainHandler.removeCallbacks(readScreenReset);
+                String summary = summarizeReadScreen(resp);
                 setOrbState(JellyOrbView.State.READ_SCREEN);
-                mainHandler.postDelayed(readScreenReset, 2400L);
-            } else {
-                setOrbState(JellyOrbView.State.DONE);
+                if (resp.optBoolean("dry_run", false)) {
+                    toast("Dry run: would " + resp.optString("would_run", "read_screen"));
+                } else {
+                    toast("Done: read_screen");
+                }
+                speakReplyAndContinue(summary);
+                return;
             }
+            if ("reply".equals(action)) {
+                String reply = !hint.isEmpty() ? hint : resp.optString("reply", "");
+                if (reply.trim().isEmpty()) {
+                    reply = "Theek hai.";
+                }
+                setOrbState(JellyOrbView.State.DONE);
+                speakReplyAndContinue(reply);
+                return;
+            }
+            setOrbState(JellyOrbView.State.DONE);
             if (resp.optBoolean("dry_run", false)) {
                 toast("Dry run: would " + resp.optString("would_run", resp.optString("action", "act")));
             } else {
                 toast("Done: " + resp.optString("action", "voice"));
             }
-            continueAfterTurn(RESTART_BACKOFF_MS);
+            if (!hint.isEmpty()) {
+                speakReplyAndContinue(hint);
+            } else {
+                continueAfterTurn(RESTART_BACKOFF_MS);
+            }
             return;
         }
         setOrbState(JellyOrbView.State.ERROR);
         String error = resp.optString("error", "command failed");
         toast("SkyPilot: " + error);
         continueAfterTurn(RESTART_BACKOFF_MS);
+    }
+
+    private static String summarizeReadScreen(JSONObject resp) {
+        String reply = resp.optString("reply", "").trim();
+        if (!reply.isEmpty()) {
+            return reply;
+        }
+        JSONArray elements = resp.optJSONArray("elements");
+        if (elements == null || elements.length() == 0) {
+            return "Screen par koi readable text nahi mila.";
+        }
+        ArrayList<String> labels = new ArrayList<>();
+        for (int i = 0; i < elements.length() && labels.size() < 5; i++) {
+            JSONObject el = elements.optJSONObject(i);
+            if (el == null) {
+                continue;
+            }
+            String label = el.optString("text", "").trim();
+            if (label.isEmpty()) {
+                label = el.optString("desc", "").trim();
+            }
+            if (label.isEmpty()) {
+                continue;
+            }
+            label = label.replaceAll("\\s+", " ").trim();
+            if (label.length() > 40) {
+                label = label.substring(0, 40);
+            }
+            if (!labels.contains(label)) {
+                labels.add(label);
+            }
+        }
+        if (labels.isEmpty()) {
+            return "Screen par koi readable text nahi mila.";
+        }
+        StringBuilder sb = new StringBuilder("Screen par ye dikh raha hai: ");
+        for (int i = 0; i < labels.size(); i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(labels.get(i));
+        }
+        sb.append('.');
+        return sb.toString();
+    }
+
+    /**
+     * Shows the reply in a dismissible translucent bubble, pauses the speech
+     * recognizer, speaks the reply (Gemini TTS with Android TTS fallback), and
+     * resumes listening cleanly once playback finishes.
+     */
+    private void speakReplyAndContinue(final String text) {
+        final String reply = text == null ? "" : text.trim();
+        if (reply.isEmpty()) {
+            continueAfterTurn(RESTART_BACKOFF_MS);
+            return;
+        }
+        showReplyBubble(reply);
+        cancelIdleTuck();
+        mainHandler.removeCallbacks(restartListeningRunnable);
+        listening = false;
+        speaking = true;
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        if (!Prefs.isVoiceRepliesEnabled(this) || voiceSpeaker == null) {
+            speaking = false;
+            setOrbState(JellyOrbView.State.IDLE);
+            continueAfterTurn(RESTART_BACKOFF_MS);
+            return;
+        }
+        voiceSpeaker.speak(reply, () -> {
+            speaking = false;
+            if (!sessionActive) {
+                setOrbState(JellyOrbView.State.IDLE);
+                return;
+            }
+            if (continuousListening || dictationMode) {
+                continueAfterTurn(450L);
+            } else {
+                setOrbState(JellyOrbView.State.IDLE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+            }
+        });
+    }
+
+    private void showReplyBubble(final String text) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> showReplyBubble(text));
+            return;
+        }
+        removeReplyBubble();
+        if (text == null || text.trim().isEmpty()) {
+            return;
+        }
+        TextView bubbleText = new TextView(this);
+        bubbleText.setText(text.trim());
+        bubbleText.setTextSize(14);
+        bubbleText.setTextColor(Color.WHITE);
+        bubbleText.setPadding(dp(14), dp(10), dp(14), dp(10));
+        bubbleText.setMaxLines(5);
+        bubbleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xCC0F172A);
+        bg.setCornerRadius(dp(14));
+        bubbleText.setBackground(bg);
+        bubbleText.setElevation(dp(8));
+        bubbleText.setClickable(true);
+        bubbleText.setContentDescription("SkyPilot reply. Tap to dismiss.");
+        bubbleText.setOnClickListener(v -> removeReplyBubble());
+
+        int maxWidth = Math.min(screenWidth - dp(32), dp(300));
+        bubbleText.setMaxWidth(Math.max(dp(80), maxWidth));
+        bubbleText.measure(
+                View.MeasureSpec.makeMeasureSpec(Math.max(dp(80), maxWidth), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int measuredW = bubbleText.getMeasuredWidth();
+        int measuredH = bubbleText.getMeasuredHeight();
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                Math.max(dp(80), measuredW), ViewGroup.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        int orbX = bubbleParams == null ? screenWidth - bubbleSize : bubbleParams.x;
+        int orbY = bubbleParams == null ? screenHeight / 3 : bubbleParams.y;
+        boolean leftSide = (orbX + bubbleSize / 2) < screenWidth / 2;
+        int x = leftSide ? orbX + bubbleSize + dp(8) : orbX - measuredW - dp(8);
+        x = clamp(x, dp(8), Math.max(dp(8), screenWidth - measuredW - dp(8)));
+        int y = clamp(orbY, dp(16), Math.max(dp(16), screenHeight - measuredH - dp(16)));
+        lp.x = x;
+        lp.y = y;
+        try {
+            windowManager.addView(bubbleText, lp);
+            replyBubbleView = bubbleText;
+            replyBubbleParams = lp;
+            mainHandler.removeCallbacks(hideReplyRunnable);
+            mainHandler.postDelayed(hideReplyRunnable, REPLY_BUBBLE_MS);
+        } catch (Exception e) {
+            Log.w(TAG, "cannot show reply bubble", e);
+        }
+    }
+
+    private void removeReplyBubble() {
+        mainHandler.removeCallbacks(hideReplyRunnable);
+        if (replyBubbleView != null) {
+            try {
+                windowManager.removeView(replyBubbleView);
+            } catch (Exception ignored) {
+            }
+            replyBubbleView = null;
+            replyBubbleParams = null;
+        }
+    }
+
+    // ------------------------------------------------ idle auto-hide edge peek
+
+    private void scheduleIdleTuck() {
+        mainHandler.removeCallbacks(idleTuckRunnable);
+        if (tucked || bubble == null || speaking || listening) {
+            return;
+        }
+        mainHandler.postDelayed(idleTuckRunnable, IDLE_TUCK_DELAY_MS);
+    }
+
+    private void cancelIdleTuck() {
+        mainHandler.removeCallbacks(idleTuckRunnable);
+    }
+
+    private void maybeTuckOrb() {
+        if (tucked || bubble == null || bubbleParams == null) {
+            return;
+        }
+        if (listening || speaking || sessionActive || confirmPanel != null) {
+            return;
+        }
+        if (bubble.getState() != JellyOrbView.State.IDLE) {
+            return;
+        }
+        tuckOrb();
+    }
+
+    private void tuckOrb() {
+        if (tucked || bubble == null || bubbleParams == null) {
+            return;
+        }
+        cancelIdleTuck();
+        tucked = true;
+        final boolean dockLeft = (bubbleParams.x + bubbleSize / 2) < screenWidth / 2;
+        tuckedOnLeft = dockLeft;
+        final int offX = dockLeft ? -bubbleSize : screenWidth;
+        animateBubble(offX, 0f, 200L, () -> {
+            if (tucked) {
+                showEdgeTab(dockLeft);
+            }
+        });
+    }
+
+    private void untuckOrb(boolean startListeningAfter) {
+        cancelIdleTuck();
+        boolean wasTucked = tucked;
+        boolean dockLeft = wasTucked ? tuckedOnLeft
+                : (bubbleParams != null && (bubbleParams.x + bubbleSize / 2) < screenWidth / 2);
+        tucked = false;
+        removeEdgeTab();
+        if (bubble == null || bubbleParams == null) {
+            if (startListeningAfter) {
+                onBubbleTapped();
+            }
+            return;
+        }
+        if (wasTucked) {
+            bubbleParams.x = dockLeft ? -bubbleSize : screenWidth;
+            bubble.setAlpha(0f);
+            updateBubbleLayout();
+        }
+        int dockedX = dockLeft ? edgeMargin
+                : Math.max(edgeMargin, screenWidth - bubbleSize - edgeMargin);
+        animateBubble(dockedX, 1f, 220L, null);
+        if (startListeningAfter) {
+            onBubbleTapped();
+        }
+    }
+
+    private void showEdgeTab(boolean dockLeft) {
+        removeEdgeTab();
+        if (windowManager == null) {
+            return;
+        }
+        int tabWidth = dp(PEEK_WIDTH_DP);
+        int tabHeight = dp(PEEK_HEIGHT_DP);
+        View tab = new View(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF0F766E);
+        float radius = dp(6);
+        if (dockLeft) {
+            bg.setCornerRadii(new float[]{0f, 0f, radius, radius, radius, radius, 0f, 0f});
+        } else {
+            bg.setCornerRadii(new float[]{radius, radius, 0f, 0f, 0f, 0f, radius, radius});
+        }
+        tab.setBackground(bg);
+        tab.setAlpha(0.35f);
+        tab.setClickable(true);
+        tab.setContentDescription("SkyPilot hidden orb. Tap to open and speak.");
+        tab.setOnClickListener(v -> untuckOrb(true));
+
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                tabWidth, tabHeight, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        int tabY = bubbleParams != null
+                ? bubbleParams.y + (bubbleSize - tabHeight) / 2 : screenHeight / 3;
+        lp.y = clamp(tabY, dp(8), Math.max(dp(8), screenHeight - tabHeight - dp(8)));
+        lp.x = dockLeft ? 0 : Math.max(0, screenWidth - tabWidth);
+        try {
+            windowManager.addView(tab, lp);
+            edgeTab = tab;
+            edgeTabParams = lp;
+        } catch (Exception e) {
+            Log.w(TAG, "cannot show edge tab", e);
+        }
+    }
+
+    private void removeEdgeTab() {
+        if (edgeTab != null) {
+            try {
+                windowManager.removeView(edgeTab);
+            } catch (Exception ignored) {
+            }
+            edgeTab = null;
+            edgeTabParams = null;
+        }
+    }
+
+    private void animateBubble(final int toX, final float toAlpha, long duration,
+                               final Runnable end) {
+        cancelSlideAnimation();
+        if (bubble == null || bubbleParams == null) {
+            if (end != null) {
+                end.run();
+            }
+            return;
+        }
+        final int fromX = bubbleParams.x;
+        final float fromAlpha = bubble.getAlpha();
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(Math.max(1L, duration));
+        anim.setInterpolator(new DecelerateInterpolator());
+        anim.addUpdateListener(animation -> {
+            if (bubble == null || bubbleParams == null) {
+                return;
+            }
+            float t = (Float) animation.getAnimatedValue();
+            bubbleParams.x = Math.round(fromX + (toX - fromX) * t);
+            bubble.setAlpha(fromAlpha + (toAlpha - fromAlpha) * t);
+            updateBubbleLayout();
+        });
+        anim.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (slideAnimator != animation) {
+                    return;
+                }
+                slideAnimator = null;
+                if (bubble != null && bubbleParams != null) {
+                    bubbleParams.x = toX;
+                    bubble.setAlpha(toAlpha);
+                    updateBubbleLayout();
+                }
+                if (end != null) {
+                    end.run();
+                }
+            }
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                if (slideAnimator == animation) {
+                    slideAnimator = null;
+                }
+            }
+        });
+        slideAnimator = anim;
+        anim.start();
+    }
+
+    private void cancelSlideAnimation() {
+        if (slideAnimator != null) {
+            ValueAnimator old = slideAnimator;
+            slideAnimator = null;
+            old.cancel();
+        }
+    }
+
+    private void updateBubbleLayout() {
+        if (bubble == null || bubbleParams == null) {
+            return;
+        }
+        try {
+            windowManager.updateViewLayout(bubble, bubbleParams);
+        } catch (Exception ignored) {
+        }
     }
 
     private void showConfirm(final String action, final String text, String reason,
