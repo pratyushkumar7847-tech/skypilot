@@ -341,6 +341,21 @@ public class ScreenAgentService extends AccessibilityService {
         }
 
         String risk = SafetyGate.riskReason(action, text);
+        if (risk == null && "tap_xy".equals(action) && req.has("x") && req.has("y")) {
+            // A coordinate tap on a risky button ("Pay now", "Delete") must ask too.
+            int px = req.optInt("x", -1);
+            int py = req.optInt("y", -1);
+            if (px >= 0 && py >= 0) {
+                String under = labelAtPoint(px, py);
+                if (under != null && !under.isEmpty()) {
+                    String coordinateRisk = SafetyGate.riskReason("tap_text", under);
+                    if (coordinateRisk != null) {
+                        risk = coordinateRisk;
+                        text = under;
+                    }
+                }
+            }
+        }
         if (risk != null && !confirm) {
             JSONObject o = err("confirmation required: " + risk);
             o.put("needs_confirmation", true);
@@ -348,6 +363,10 @@ public class ScreenAgentService extends AccessibilityService {
             o.put("text", text);
             o.put("reason", risk);
             o.put("dry_run", dryRun);
+            if ("tap_xy".equals(action)) {
+                o.put("x", req.optInt("x", -1));
+                o.put("y", req.optInt("y", -1));
+            }
             return o;
         }
 
@@ -460,6 +479,50 @@ public class ScreenAgentService extends AccessibilityService {
         o.put("transcript", text);
         o.put("detail", "not an instant command; queued for the Termux brain bridge");
         return o;
+    }
+
+    /** Label of the topmost/smallest labelled element containing (x, y), if any. */
+    private String labelAtPoint(int x, int y) {
+        return onMain(() -> findLabelAtPoint(x, y), null);
+    }
+
+    private String findLabelAtPoint(int x, int y) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) {
+            return null;
+        }
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        String best = null;
+        long bestArea = Long.MAX_VALUE;
+        while (!queue.isEmpty() && visited < 4000) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            try {
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0 && r.contains(x, y)) {
+                    String label = nodeLabel(n);
+                    if (!label.isEmpty()) {
+                        long area = (long) r.width() * (long) r.height();
+                        if (area < bestArea) {
+                            bestArea = area;
+                            best = label;
+                        }
+                    }
+                }
+                int childCount = n.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = n.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return best;
     }
 
     private void rememberVoice(String text) {

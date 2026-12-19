@@ -144,7 +144,9 @@ Modelled on Freefall's `safety/gate.py` defaults:
   `pay`, `payment`, `send`, `submit`, `delete`, `uninstall`, `transfer`,
   `purchase`, `password`, `OTP`, `verification code`, `sign in`, `login`,
   `unsubscribe`, `cancel account` return `needs_confirmation: true` and do
-  **not** execute until called again with `"confirm": true`.
+  **not** execute until called again with `"confirm": true`. A `tap_xy`
+  coordinate tap is also resolved against the smallest labelled element under
+  that point, so tapping a "Pay now" button by coordinates is gated too.
 - **On-phone confirmation**: when the bubble hears a risky instant command,
   `OverlayService` shows a Confirm/Cancel panel over other apps; only Confirm
   sends the command with `confirm: true`.

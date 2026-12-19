@@ -441,7 +441,9 @@ public class OverlayService extends Service {
             String action = resp.optString("action", "");
             String target = resp.optString("text", transcript);
             String reason = resp.optString("reason", "risky action");
-            showConfirm(action, target, reason);
+            int x = resp.optInt("x", -1);
+            int y = resp.optInt("y", -1);
+            showConfirm(action, target, reason, x, y);
             return;
         }
         if (resp.optBoolean("queued", false)) {
@@ -460,7 +462,8 @@ public class OverlayService extends Service {
         toast("Freefall: " + error);
     }
 
-    private void showConfirm(final String action, final String text, String reason) {
+    private void showConfirm(final String action, final String text, String reason,
+                             final int x, final int y) {
         mainHandler.post(() -> {
             removeConfirm();
             LinearLayout box = new LinearLayout(this);
@@ -510,7 +513,7 @@ public class OverlayService extends Service {
             });
             confirm.setOnClickListener(v -> {
                 removeConfirm();
-                executeConfirmed(action, text);
+                executeConfirmed(action, text, x, y);
             });
 
             int width = Math.min(screenWidth - dp(32), dp(320));
@@ -541,13 +544,17 @@ public class OverlayService extends Service {
         }
     }
 
-    private void executeConfirmed(final String action, final String text) {
+    private void executeConfirmed(final String action, final String text, final int x, final int y) {
         new Thread(() -> {
             JSONObject resp;
             try {
                 JSONObject req = new JSONObject();
                 req.put("action", action);
                 req.put("text", text);
+                if ("tap_xy".equals(action) && x >= 0 && y >= 0) {
+                    req.put("x", x);
+                    req.put("y", y);
+                }
                 req.put("confirm", true);
                 req.put("dry_run", Prefs.isDryRun(OverlayService.this));
                 resp = AgentClient.post("/command", req);
