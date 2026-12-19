@@ -1,4 +1,4 @@
-# Freefall-Mobile v0.2.0
+# SkyPilot v0.2.0
 
 A plain-Java Android screen-control agent with a floating microphone bubble and a
 Termux "brain bridge" — **no Wi-Fi, no ADB, no Wireless Debugging and no root
@@ -33,12 +33,12 @@ and allow "Install unknown apps" for your browser/file manager.
 
 ### 2. Grant permissions inside the app
 
-Open **Freefall Mobile** and use the buttons on the setup screen:
+Open **SkyPilot** and use the buttons on the setup screen:
 
 1. **Overlay permission** — *Display over other apps*.
 2. **Microphone + notifications** — runtime permission dialog.
 3. **Accessibility** — Settings -> Accessibility -> Installed apps ->
-   **Freefall Screen Agent** -> On. This starts the loopback agent on
+   **SkyPilot Screen Agent** -> On. This starts the loopback agent on
    `127.0.0.1:8765`.
 4. **Start floating bubble** — the mic bubble appears on the screen edge.
 

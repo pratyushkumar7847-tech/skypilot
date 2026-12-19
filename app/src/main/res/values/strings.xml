@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Freefall Mobile</string>
-    <string name="accessibility_label">Freefall Screen Agent</string>
+    <string name="app_name">SkyPilot</string>
+    <string name="accessibility_label">SkyPilot Screen Agent</string>
     <string name="accessibility_description">Lets Freefall read the visible screen and perform taps, scrolling and text entry on your behalf. Freefall asks before risky actions such as paying, sending, deleting or entering a password.</string>
 </resources>
