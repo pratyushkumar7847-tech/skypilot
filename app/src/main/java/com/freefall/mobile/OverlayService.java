@@ -46,15 +46,19 @@ import java.util.Locale;
  * A compact draggable JellyOrbView overlay that docks to the nearest screen
  * edge. Tapping it starts on-device speech recognition; the transcript is
  * sent to the local agent endpoint (POST /voice) which runs instant commands
- * directly and queues everything else for the Termux brain bridge. Risky
- * actions pop a confirm/cancel overlay on the phone, never silently acting.
- * The orb morphs through its 7 live states as commands move through the agent.
+ * directly and queues everything else for the Termux brain bridge. When the
+ * bridge is not reachable, saved vault keys enable direct Gemini HTTPS
+ * failover. Risky actions pop a confirm/cancel overlay on the phone, never
+ * silently acting. Tap once for hands-free continuous listening, tap again to
+ * stop. The orb morphs through its 7 live states as commands move through the
+ * agent.
  */
 public class OverlayService extends Service {
     private static final String TAG = "SkyPilotOverlay";
     private static final String CHANNEL_ID = "freefall_overlay";
     private static final int NOTIFICATION_ID = 1001;
     private static final int REQ_RECORD_AUDIO = 11;
+    private static final long RESTART_BACKOFF_MS = 400L;
     public static final String ACTION_PREVIEW_STATE = "com.freefall.mobile.action.PREVIEW_STATE";
     public static final String EXTRA_ORB_STATE = "orb_state";
 
@@ -67,10 +71,18 @@ public class OverlayService extends Service {
     private boolean screenReceiverRegistered = false;
 
     private boolean listening = false;
+    private boolean continuousListening = false;
+    private boolean sessionActive = false;
     private int bubbleSize;
     private int edgeMargin;
     private int screenWidth;
     private int screenHeight;
+
+    private final Runnable restartListeningRunnable = () -> {
+        if (sessionActive && continuousListening && !listening) {
+            startListening(false);
+        }
+    };
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
@@ -85,7 +97,11 @@ public class OverlayService extends Service {
 
     private final Runnable readScreenReset = () -> {
         if (bubble != null && bubble.getState() == JellyOrbView.State.READ_SCREEN) {
-            setOrbState(JellyOrbView.State.IDLE);
+            if (sessionActive && continuousListening) {
+                setOrbState(JellyOrbView.State.LISTENING);
+            } else {
+                setOrbState(JellyOrbView.State.IDLE);
+            }
         }
     };
 
@@ -141,6 +157,10 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        continuousListening = false;
+        sessionActive = false;
+        listening = false;
+        mainHandler.removeCallbacks(restartListeningRunnable);
         mainHandler.removeCallbacks(readScreenReset);
         removeConfirm();
         unregisterScreenReceiver();
@@ -357,7 +377,8 @@ public class OverlayService extends Service {
     }
 
     private void onBubbleTapped() {
-        if (listening) {
+        if (sessionActive) {
+            stopListeningSession();
             return;
         }
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
@@ -373,15 +394,65 @@ public class OverlayService extends Service {
             toast("No on-device speech recognizer is available on this device");
             return;
         }
+        sessionActive = true;
+        continuousListening = Prefs.isContinuousMic(this);
+        startListening(true);
+    }
+
+    private void stopListeningSession() {
+        boolean wasContinuous = continuousListening;
+        sessionActive = false;
+        continuousListening = false;
+        listening = false;
+        mainHandler.removeCallbacks(restartListeningRunnable);
+        mainHandler.removeCallbacks(readScreenReset);
+        removeConfirm();
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        setOrbState(JellyOrbView.State.IDLE);
+        toast(wasContinuous ? "Continuous mic off" : "Mic off");
+    }
+
+    private void startListening(boolean announce) {
+        if (!sessionActive || listening) {
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            toast("Microphone permission needed - opening SkyPilot");
+            openMainActivity();
+            continuousListening = false;
+            sessionActive = false;
+            setOrbState(JellyOrbView.State.IDLE);
+            return;
+        }
+        if (speechRecognizer == null) {
+            setupSpeech();
+        }
+        if (speechRecognizer == null || !SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("No on-device speech recognizer is available on this device");
+            continuousListening = false;
+            sessionActive = false;
+            setOrbState(JellyOrbView.State.IDLE);
+            return;
+        }
+        mainHandler.removeCallbacks(restartListeningRunnable);
         listening = true;
         setOrbState(JellyOrbView.State.LISTENING);
-        toast("Listening...");
+        if (announce) {
+            toast(continuousListening ? "Listening continuously..." : "Listening...");
+        }
         try {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
-            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN");
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
             intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
             speechRecognizer.startListening(intent);
@@ -390,7 +461,42 @@ public class OverlayService extends Service {
             listening = false;
             setOrbState(JellyOrbView.State.ERROR);
             toast("Speech recognition failed to start");
+            if (sessionActive && continuousListening) {
+                continueAfterTurn(RESTART_BACKOFF_MS);
+            } else {
+                continuousListening = false;
+                sessionActive = false;
+            }
         }
+    }
+
+    private void continueAfterTurn(long delayMs) {
+        if (sessionActive && continuousListening) {
+            mainHandler.removeCallbacks(restartListeningRunnable);
+            mainHandler.postDelayed(restartListeningRunnable, delayMs);
+        } else {
+            sessionActive = false;
+        }
+    }
+
+    private static String chooseCandidate(ArrayList<String> matches) {
+        if (matches == null || matches.isEmpty()) {
+            return null;
+        }
+        String fallback = matches.get(0) == null ? "" : matches.get(0).trim();
+        for (String candidate : matches) {
+            if (candidate == null) {
+                continue;
+            }
+            String trimmed = candidate.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (InstantCommands.parse(trimmed) != null) {
+                return trimmed;
+            }
+        }
+        return fallback;
     }
 
     private void setupSpeech() {
@@ -423,6 +529,9 @@ public class OverlayService extends Service {
 
                 @Override
                 public void onError(int error) {
+                    if (!sessionActive) {
+                        return;
+                    }
                     listening = false;
                     setOrbState(JellyOrbView.State.ERROR);
                     String message;
@@ -430,6 +539,12 @@ public class OverlayService extends Service {
                         case SpeechRecognizer.ERROR_NO_MATCH:
                         case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
                             message = "Didn't catch that";
+                            break;
+                        case SpeechRecognizer.ERROR_CLIENT:
+                            message = "Speech recognizer restarting";
+                            break;
+                        case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                            message = "Speech recognizer busy";
                             break;
                         case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
                             message = "Microphone permission needed";
@@ -447,19 +562,35 @@ public class OverlayService extends Service {
                             break;
                     }
                     toast(message);
+                    boolean recoverable = error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                            || error == SpeechRecognizer.ERROR_CLIENT
+                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY;
+                    if (recoverable && sessionActive && continuousListening) {
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                    } else {
+                        continuousListening = false;
+                        sessionActive = false;
+                        mainHandler.removeCallbacks(restartListeningRunnable);
+                    }
                 }
 
                 @Override
                 public void onResults(android.os.Bundle results) {
+                    if (!sessionActive) {
+                        return;
+                    }
                     listening = false;
                     ArrayList<String> matches = results == null ? null
                             : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    if (matches == null || matches.isEmpty() || matches.get(0).trim().isEmpty()) {
+                    String chosen = chooseCandidate(matches);
+                    if (chosen == null || chosen.isEmpty()) {
                         setOrbState(JellyOrbView.State.ERROR);
                         toast("Didn't catch that");
+                        continueAfterTurn(RESTART_BACKOFF_MS);
                         return;
                     }
-                    sendVoice(matches.get(0).trim());
+                    sendVoice(chosen);
                 }
 
                 @Override
@@ -491,15 +622,89 @@ public class OverlayService extends Service {
             } catch (Exception e) {
                 resp = null;
             }
+            JSONObject direct = null;
+            String directError = null;
+            if (resp != null && resp.optBoolean("queued", false)
+                    && !resp.optBoolean("bridge_online", false)
+                    && GeminiClient.hasAnyKey(OverlayService.this)) {
+                try {
+                    direct = GeminiClient.decide(OverlayService.this, text);
+                } catch (Exception e) {
+                    directError = e.getMessage() == null ? "Gemini request failed" : e.getMessage();
+                }
+            }
             final JSONObject finalResp = resp;
-            mainHandler.post(() -> handleVoiceResponse(text, finalResp));
+            final JSONObject finalDirect = direct;
+            final String finalDirectError = directError;
+            mainHandler.post(() -> {
+                if (!sessionActive) {
+                    return;
+                }
+                if (finalDirect != null) {
+                    handleDirectDecision(text, finalDirect);
+                } else if (finalDirectError != null) {
+                    setOrbState(JellyOrbView.State.ERROR);
+                    toast("Gemini: " + finalDirectError);
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                } else {
+                    handleVoiceResponse(text, finalResp);
+                }
+            });
         }, "freefall-voice").start();
+    }
+
+    private void handleDirectDecision(String transcript, JSONObject decision) {
+        String action = decision.optString("action", "").trim();
+        JSONObject params = decision.optJSONObject("params");
+        if (params == null) {
+            params = new JSONObject();
+        }
+        String text = params.optString("text", "");
+        String risk = SafetyGate.riskReason(action, text);
+        if (risk != null) {
+            setOrbState(JellyOrbView.State.SAFETY_ALERT);
+            showConfirm(action, text, risk, -1, -1);
+            return;
+        }
+        final String finalAction = action;
+        final JSONObject finalParams = params;
+        new Thread(() -> {
+            JSONObject resp;
+            try {
+                JSONObject req = new JSONObject();
+                req.put("action", finalAction);
+                java.util.Iterator<String> keys = finalParams.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    req.put(k, finalParams.get(k));
+                }
+                req.put("dry_run", Prefs.isDryRun(OverlayService.this));
+                req.put("confirm", false);
+                resp = AgentClient.post("/command", req);
+            } catch (Exception e) {
+                resp = null;
+            }
+            final JSONObject finalResp = resp;
+            mainHandler.post(() -> {
+                if (!sessionActive) {
+                    return;
+                }
+                if (finalResp == null) {
+                    setOrbState(JellyOrbView.State.ERROR);
+                    toast("Screen Agent not reachable");
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                    return;
+                }
+                handleVoiceResponse(transcript, finalResp);
+            });
+        }, "freefall-gemini-command").start();
     }
 
     private void handleVoiceResponse(String transcript, JSONObject resp) {
         if (resp == null) {
             setOrbState(JellyOrbView.State.ERROR);
             toast("Screen Agent not reachable - enable SkyPilot Screen Agent in Accessibility");
+            continueAfterTurn(RESTART_BACKOFF_MS);
             return;
         }
         if (resp.optBoolean("needs_confirmation", false)) {
@@ -515,6 +720,7 @@ public class OverlayService extends Service {
         if (resp.optBoolean("queued", false)) {
             setOrbState(JellyOrbView.State.THINKING);
             toast("Sent to brain: " + transcript);
+            continueAfterTurn(RESTART_BACKOFF_MS);
             return;
         }
         if (resp.optBoolean("ok", false)) {
@@ -531,16 +737,21 @@ public class OverlayService extends Service {
             } else {
                 toast("Done: " + resp.optString("action", "voice"));
             }
+            continueAfterTurn(RESTART_BACKOFF_MS);
             return;
         }
         setOrbState(JellyOrbView.State.ERROR);
         String error = resp.optString("error", "command failed");
         toast("SkyPilot: " + error);
+        continueAfterTurn(RESTART_BACKOFF_MS);
     }
 
     private void showConfirm(final String action, final String text, String reason,
                              final int x, final int y) {
         mainHandler.post(() -> {
+            if (!sessionActive) {
+                return;
+            }
             removeConfirm();
             setOrbState(JellyOrbView.State.SAFETY_ALERT);
             LinearLayout box = new LinearLayout(this);
@@ -588,6 +799,7 @@ public class OverlayService extends Service {
                 removeConfirm();
                 setOrbState(JellyOrbView.State.IDLE);
                 toast("Cancelled");
+                continueAfterTurn(RESTART_BACKOFF_MS);
             });
             confirm.setOnClickListener(v -> {
                 removeConfirm();
@@ -642,17 +854,23 @@ public class OverlayService extends Service {
             }
             final JSONObject finalResp = resp;
             mainHandler.post(() -> {
+                if (!sessionActive) {
+                    return;
+                }
                 if (finalResp == null) {
                     setOrbState(JellyOrbView.State.ERROR);
                     toast("Screen Agent not reachable");
+                    continueAfterTurn(RESTART_BACKOFF_MS);
                 } else if (finalResp.optBoolean("ok", false)) {
                     setOrbState(JellyOrbView.State.DONE);
                     toast(finalResp.optBoolean("dry_run", false)
                             ? "Dry run: would " + finalResp.optString("would_run", action)
                             : "Confirmed and done: " + action);
+                    continueAfterTurn(RESTART_BACKOFF_MS);
                 } else {
                     setOrbState(JellyOrbView.State.ERROR);
                     toast("Failed: " + finalResp.optString("error", "unknown error"));
+                    continueAfterTurn(RESTART_BACKOFF_MS);
                 }
             });
         }, "freefall-confirm").start();

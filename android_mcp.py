@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.2: Zero-dependency Android Screen-Control MCP Server.
+"""Freefall-Mobile v0.4.0: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
 Freefall-Mobile Android app's own loopback agent on http://127.0.0.1:8765, so
@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -39,24 +39,42 @@ _POLITE = re.compile(
 )
 _PLEASE_SUFFIX = re.compile(r"\s+please[.!]*$", re.I)
 _SCROLL_DOWN = re.compile(
-    r"^(?:scroll\s+down(?:\s+\d{1,3})?|swipe\s+up|page\s+down|scroll\s+down\s+a\s+bit)$", re.I
-)
-_SCROLL_UP = re.compile(
-    r"^(?:scroll\s+up(?:\s+\d{1,3})?|swipe\s+down|page\s+up|scroll\s+up\s+a\s+bit)$", re.I
-)
-_BACK = re.compile(r"^(?:go\s+)?back(?:\s+one\s+page)?$", re.I)
-_HOME = re.compile(r"^(?:go\s+)?(?:home|to\s+home(?:\s+screen)?)$", re.I)
-_RECENTS = re.compile(
-    r"^(?:open\s+|show\s+|go\s+to\s+)?(?:recents|recent\s+apps|app\s+switcher)$", re.I
-)
-_READ = re.compile(
-    r"^(?:read(?:\s+(?:the\s+)?screen)?|what(?:'s| is) on(?:\s+the\s+)?screen|"
-    r"describe(?:\s+the\s+)?screen|what\s+can\s+you\s+see)$",
+    r"^(?:(?:scroll|scrol|skrol)\s+down(?:\s+\d{1,3})?|scroll|niche|neeche|"
+    r"स्क्रॉल\s+डाउन|नीचे|swipe\s+up|page\s+down)$",
     re.I,
 )
-_TAP_XY = re.compile(r"^(?:tap|click)\s+(?:at\s+)?(\d{1,5})\s*[,\s]\s*(\d{1,5})$", re.I)
-_TAP_TEXT = re.compile(r"^(?:tap|click|press)\s+(?:on\s+)?(.+)$", re.I)
-_TYPE_TEXT = re.compile(r"^(?:type|write|enter)\s+(.+)$", re.I)
+_SCROLL_UP = re.compile(
+    r"^(?:(?:scroll|scrol|skrol)\s+up(?:\s+\d{1,3})?|upar|oopar|"
+    r"स्क्रॉल\s+अप|ऊपर|swipe\s+down|page\s+up)$",
+    re.I,
+)
+_BACK = re.compile(r"^(?:go\s+)?(?:back|bek|bak|wapas|vapas|बैक|वापस)(?:\s+one\s+page)?$", re.I)
+_HOME = re.compile(r"^(?:go\s+(?:to\s+)?)?(?:home|hom|ohm|होम)(?:\s+screen)?$", re.I)
+_RECENTS = re.compile(
+    r"^(?:(?:open|show|go\s+to)\s+)?(?:recents|recent|recent\s+apps|app\s+switcher|"
+    r"रीसेंट|रीसेंट्स)$",
+    re.I,
+)
+_READ = re.compile(
+    r"^(?:read(?:\s+(?:the\s+)?screen)?|reed\s+screen|red\s+screen|screen\s+padho|"
+    r"रीड\s+स्क्रीन|whats\s+on(?:\s+the\s+)?screen|"
+    r"what\s+is\s+on(?:\s+the\s+)?screen|describe(?:\s+the\s+)?screen|"
+    r"what\s+can\s+you\s+see)$",
+    re.I,
+)
+_TAP_WORD = r"(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|" \
+    r"टैप|टैब|क्लिक|दबाओ)"
+_TAP_XY = re.compile(r"^" + _TAP_WORD + r"\s+(?:at\s+)?(\d{1,5})\s+(\d{1,5})$", re.I)
+_TAP_TEXT = re.compile(r"^" + _TAP_WORD + r"\s+(?:on\s+)?(.+)$", re.I)
+_TYPE_TEXT = re.compile(r"^(?:type|taip|tipe|write|likho|likh|टाइप|लिखो)\s+(.+)$", re.I)
+
+
+def _normalize_phrase(text: str) -> str:
+    """Case-preserving punctuation/whitespace normalization for ASR aliases."""
+    out = text.replace("’", "'").replace("‘", "'")
+    out = re.sub(r"['’]", "", out)
+    out = re.sub(r"[^\w\s\u0900-\u097F]+", " ", out, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", out).strip()
 
 
 def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
@@ -66,26 +84,31 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
     phrase = raw.strip()
     phrase = _POLITE.sub("", phrase).strip()
     phrase = _PLEASE_SUFFIX.sub("", phrase).strip()
+    phrase = _normalize_phrase(phrase)
     if not phrase:
         return None
-    if _READ.match(phrase):
+    lower = phrase.lower()
+    if _READ.match(lower):
         return {"action": "read_screen", "params": {}}
-    if _SCROLL_DOWN.match(phrase):
+    if _SCROLL_DOWN.match(lower):
         return {"action": "scroll_down", "params": {}}
-    if _SCROLL_UP.match(phrase):
+    if _SCROLL_UP.match(lower):
         return {"action": "scroll_up", "params": {}}
-    if _BACK.match(phrase):
+    if _BACK.match(lower):
         return {"action": "back", "params": {}}
-    if _HOME.match(phrase):
+    if _HOME.match(lower):
         return {"action": "home", "params": {}}
-    if _RECENTS.match(phrase):
+    if _RECENTS.match(lower):
         return {"action": "recents", "params": {}}
     m = _TAP_XY.match(phrase)
     if m:
         return {"action": "tap_xy", "params": {"x": int(m.group(1)), "y": int(m.group(2))}}
     m = _TYPE_TEXT.match(phrase)
     if m:
-        return {"action": "type_text", "params": {"text": strip_quotes(m.group(1).strip())}}
+        text = strip_quotes(m.group(1).strip())
+        if text:
+            return {"action": "type_text", "params": {"text": text}}
+        return None
     m = _TAP_TEXT.match(phrase)
     if m:
         label = strip_quotes(m.group(1).strip())

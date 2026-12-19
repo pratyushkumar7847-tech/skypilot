@@ -73,9 +73,11 @@ public class ScreenAgentService extends AccessibilityService {
     private ServerSocket serverSocket;
     private Thread serverThread;
 
+    private static final long BRIDGE_ONLINE_WINDOW_MS = 15000L;
     private final Object voiceLock = new Object();
     private String lastVoiceText = "";
     private long lastVoiceTs = 0L;
+    private volatile long lastBridgePollTs = 0L;
 
     public static ScreenAgentService getInstance() {
         return instance;
@@ -303,7 +305,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.3.0");
+        o.put("version", "0.4.0");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
@@ -476,9 +478,15 @@ public class ScreenAgentService extends AccessibilityService {
         rememberVoice(text);
         JSONObject o = ok("voice");
         o.put("queued", true);
+        o.put("bridge_online", isBridgeOnline());
         o.put("transcript", text);
         o.put("detail", "not an instant command; queued for the Termux brain bridge");
         return o;
+    }
+
+    private boolean isBridgeOnline() {
+        long last = lastBridgePollTs;
+        return last > 0L && System.currentTimeMillis() - last <= BRIDGE_ONLINE_WINDOW_MS;
     }
 
     /** Label of the topmost/smallest labelled element containing (x, y), if any. */
@@ -533,6 +541,7 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject voicePoll(String query) throws JSONException {
+        lastBridgePollTs = System.currentTimeMillis();
         long since = 0L;
         if (query != null) {
             for (String kv : query.split("&")) {

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.3.0 Termux brain bridge.
+"""Freefall-Mobile v0.4.0 Termux brain bridge.
 
 Turns a spoken or typed request into a phone action using:
 
-  0. Freefall-style instant commands - parsed locally in under a millisecond,
-     no model, no network, no key.
+  0. Freefall-style instant commands (English + Indian-English/Hinglish
+     aliases) - parsed locally in under a millisecond, no model, no network,
+     no key.
   1. Primary MCP tier - an Antigravity/OpenCode-compatible MCP stdio server
      (PRIMARY_MCP_CMD; default: the bundled android_mcp.py local planner,
      which needs no model or network). Any MCP server exposing a tool that
@@ -42,7 +43,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-2.5-flash"

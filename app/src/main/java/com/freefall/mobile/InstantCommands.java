@@ -8,8 +8,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * SkyPilot-style instant commands: a small English grammar resolved locally in
- * well under a millisecond, before any model or network call.
+ * SkyPilot-style instant commands: a small English + Indian-English/Hinglish
+ * grammar resolved locally in well under a millisecond, before any model or
+ * network call.
  *
  * Supported: read screen, scroll down/up, back, home, recents,
  * tap/click &lt;text&gt;, tap/click &lt;x&gt; &lt;y&gt;, type &lt;text&gt;.
@@ -20,22 +21,39 @@ public final class InstantCommands {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PLEASE_SUFFIX = Pattern.compile("\\s+please[.!]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern READ = Pattern.compile(
-            "^(?:read(?:\\s+(?:the\\s+)?screen)?|what(?:'s| is) on(?:\\s+the\\s+)?screen|describe(?:\\s+the\\s+)?screen)$",
-            Pattern.CASE_INSENSITIVE);
+            "^(?:read(?:\\s+(?:the\\s+)?screen)?|reed\\s+screen|red\\s+screen|screen\\s+padho|"
+                    + "रीड\\s+स्क्रीन|whats\\s+on(?:\\s+the\\s+)?screen|"
+                    + "what\\s+is\\s+on(?:\\s+the\\s+)?screen|describe(?:\\s+the\\s+)?screen)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern SCROLL_DOWN = Pattern.compile(
-            "^(?:scroll\\s+down(?:\\s+\\d{1,3})?|swipe\\s+up|page\\s+down)$", Pattern.CASE_INSENSITIVE);
+            "^(?:(?:scroll|scrol|skrol)\\s+down(?:\\s+\\d{1,3})?|scroll|niche|neeche|"
+                    + "स्क्रॉल\\s+डाउन|नीचे|swipe\\s+up|page\\s+down)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern SCROLL_UP = Pattern.compile(
-            "^(?:scroll\\s+up(?:\\s+\\d{1,3})?|swipe\\s+down|page\\s+up)$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern BACK = Pattern.compile("^(?:go\\s+)?back$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern HOME = Pattern.compile("^(?:go\\s+)?home$", Pattern.CASE_INSENSITIVE);
+            "^(?:(?:scroll|scrol|skrol)\\s+up(?:\\s+\\d{1,3})?|upar|oopar|"
+                    + "स्क्रॉल\\s+अप|ऊपर|swipe\\s+down|page\\s+up)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern BACK = Pattern.compile(
+            "^(?:go\\s+)?(?:back|bek|bak|wapas|vapas|बैक|वापस)(?:\\s+one\\s+page)?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern HOME = Pattern.compile(
+            "^(?:go\\s+(?:to\\s+)?)?(?:home|hom|ohm|होम)(?:\\s+screen)?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern RECENTS = Pattern.compile(
-            "^(?:go\\s+to\\s+)?(?:recents|recent\\s+apps|app\\s+switcher)$", Pattern.CASE_INSENSITIVE);
+            "^(?:(?:open|show|go\\s+to)\\s+)?(?:recents|recent|recent\\s+apps|"
+                    + "app\\s+switcher|रीसेंट|रीसेंट्स)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern TAP_XY = Pattern.compile(
-            "^(?:tap|click)\\s+(?:at\\s+)?(\\d{1,5})\\s*[,\\s]\\s*(\\d{1,5})$", Pattern.CASE_INSENSITIVE);
+            "^(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|"
+                    + "टैप|टैब|क्लिक|दबाओ)\\s+(?:at\\s+)?(\\d{1,5})\\s+(\\d{1,5})$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern TAP_TEXT = Pattern.compile(
-            "^(?:tap|click|press)\\s+(?:on\\s+)?(.+)$", Pattern.CASE_INSENSITIVE);
+            "^(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|"
+                    + "टैप|टैब|क्लिक|दबाओ)\\s+(?:on\\s+)?(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern TYPE_TEXT = Pattern.compile(
-            "^(?:type|write|enter)\\s+(.+)$", Pattern.CASE_INSENSITIVE);
+            "^(?:type|taip|tipe|write|likho|likh|टाइप|लिखो)\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private InstantCommands() {
     }
@@ -58,6 +76,7 @@ public final class InstantCommands {
             phrase = phrase.substring(polite.end()).trim();
         }
         phrase = PLEASE_SUFFIX.matcher(phrase).replaceFirst("").trim();
+        phrase = normalize(phrase);
         if (phrase.isEmpty()) {
             return null;
         }
@@ -91,8 +110,12 @@ public final class InstantCommands {
             }
             Matcher type = TYPE_TEXT.matcher(phrase);
             if (type.matches()) {
+                String text = stripQuotes(type.group(1).trim());
+                if (text.isEmpty()) {
+                    return null;
+                }
                 JSONObject p = new JSONObject();
-                p.put("text", stripQuotes(type.group(1).trim()));
+                p.put("text", text);
                 return cmd("type_text", p);
             }
             Matcher tap = TAP_TEXT.matcher(phrase);
@@ -109,6 +132,17 @@ public final class InstantCommands {
             return null;
         }
         return null;
+    }
+
+    /**
+     * Normalizes case-preserving whitespace and punctuation so phonetic or
+     * punctuated transcripts ("Tap, Settings!", "tab pay") match the grammar.
+     */
+    private static String normalize(String text) {
+        String out = text.replace('\u2019', '\'').replace('\u2018', '\'');
+        out = out.replaceAll("['\u2019]", "");
+        out = out.replaceAll("[\\p{P}\\p{S}]+", " ");
+        return out.replaceAll("\\s+", " ").trim();
     }
 
     private static JSONObject cmd(String action, JSONObject params) throws JSONException {

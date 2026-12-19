@@ -10,11 +10,13 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -23,7 +25,7 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 /**
- * SkyPilot-Mobile v0.3.0 setup screen.
+ * SkyPilot-Mobile v0.4.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
@@ -35,6 +37,11 @@ public class MainActivity extends Activity {
     private TextView bubbleView;
     private JellyOrbView previewOrb;
     private TextView previewLabel;
+    private EditText key1Input;
+    private EditText key2Input;
+    private EditText pinInput;
+    private CheckBox pinLockToggle;
+    private TextView vaultStatus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,6 +54,7 @@ public class MainActivity extends Activity {
         super.onResume();
         refreshStatus();
         checkAgent();
+        refreshVaultStatus();
     }
 
     private View buildUi() {
@@ -68,7 +76,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v0.3.0 \u2022 on-device screen agent + morphing jelly orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v0.4.0 \u2022 on-device screen agent + morphing jelly orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -183,7 +191,155 @@ public class MainActivity extends Activity {
         foot.setPadding(0, dp(14), 0, 0);
         root.addView(foot);
 
+        // ---- Appended v0.4.0 block (existing sections above are untouched) ----
+        addSectionLabel(root, "5. API Keys & Continuous Mic");
+
+        CheckBox continuousMic = new CheckBox(this);
+        continuousMic.setText("Keep mic listening until tapped again");
+        continuousMic.setTextSize(14);
+        continuousMic.setChecked(Prefs.isContinuousMic(this));
+        continuousMic.setOnCheckedChangeListener((buttonView, isChecked) ->
+                Prefs.setContinuousMic(MainActivity.this, isChecked));
+        root.addView(continuousMic);
+
+        TextView vaultHint = new TextView(this);
+        vaultHint.setText("Tap the floating orb once for hands-free continuous listening; tap again to stop. "
+                + "Saved Gemini keys are encrypted on-device with Android Keystore AES/GCM. "
+                + "Optional PIN lock uses PBKDF2-HMAC-SHA256 + salt. Keys are never shown or logged.");
+        vaultHint.setTextSize(13);
+        vaultHint.setTextColor(0xFF64748B);
+        vaultHint.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(vaultHint);
+
+        key1Input = makeSecretField("GEMINI_API_KEY_1 (masked)");
+        root.addView(key1Input, matchWrap(0, 0, 0, dp(8)));
+        key2Input = makeSecretField("GEMINI_API_KEY_2 (masked)");
+        root.addView(key2Input, matchWrap(0, 0, 0, dp(8)));
+        pinInput = makeSecretField("Optional PIN for vault lock");
+        root.addView(pinInput, matchWrap(0, 0, 0, dp(6)));
+
+        pinLockToggle = new CheckBox(this);
+        pinLockToggle.setText("PIN lock (PBKDF2WithHmacSHA256 + salt)");
+        pinLockToggle.setTextSize(14);
+        pinLockToggle.setChecked(SecureVault.isPinEnabled(this));
+        root.addView(pinLockToggle);
+
+        vaultStatus = new TextView(this);
+        vaultStatus.setTextSize(13);
+        vaultStatus.setTextColor(0xFF334155);
+        vaultStatus.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(vaultStatus);
+        refreshVaultStatus();
+
+        addButton(root, "Save encrypted API keys", v -> saveVault());
+        addButton(root, "Clear Keys", v -> clearVault());
+
         return scroll;
+    }
+
+    private EditText makeSecretField(String hint) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setHintTextColor(0xFF64748B);
+        field.setTextColor(0xFF0F172A);
+        field.setTextSize(14);
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setPadding(dp(6), dp(8), dp(6), dp(8));
+        return field;
+    }
+
+    private void saveVault() {
+        if (key1Input == null || key2Input == null || pinInput == null || pinLockToggle == null) {
+            return;
+        }
+        String key1 = key1Input.getText().toString().trim();
+        String key2 = key2Input.getText().toString().trim();
+        String pin = pinInput.getText().toString();
+        boolean wantPin = pinLockToggle.isChecked();
+        try {
+            if (wantPin) {
+                if (SecureVault.isPinEnabled(this)) {
+                    if (!pin.isEmpty() && !SecureVault.unlock(this, pin)) {
+                        toast("Wrong PIN");
+                        return;
+                    }
+                    if (!SecureVault.isUnlocked(this)) {
+                        toast("Enter PIN to unlock the vault");
+                        return;
+                    }
+                } else {
+                    if (pin.isEmpty()) {
+                        toast("Enter a PIN to enable PIN lock");
+                        return;
+                    }
+                    SecureVault.enablePin(this, pin);
+                }
+            } else if (SecureVault.isPinEnabled(this)) {
+                if (!pin.isEmpty() && !SecureVault.unlock(this, pin)) {
+                    toast("Wrong PIN");
+                    return;
+                }
+                if (!SecureVault.isUnlocked(this)) {
+                    toast("Enter current PIN to remove PIN lock");
+                    return;
+                }
+                SecureVault.disablePin(this);
+            }
+            boolean saved = false;
+            if (!key1.isEmpty()) {
+                SecureVault.saveKey(this, SecureVault.KEY_1, key1);
+                saved = true;
+            }
+            if (!key2.isEmpty()) {
+                SecureVault.saveKey(this, SecureVault.KEY_2, key2);
+                saved = true;
+            }
+            key1Input.setText("");
+            key2Input.setText("");
+            pinInput.setText("");
+            pinLockToggle.setChecked(SecureVault.isPinEnabled(this));
+            refreshVaultStatus();
+            toast(saved ? "API keys encrypted and saved" : "Vault settings updated");
+        } catch (Exception e) {
+            refreshVaultStatus();
+            toast("Vault error: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void clearVault() {
+        SecureVault.clearAll(this);
+        if (key1Input != null) {
+            key1Input.setText("");
+        }
+        if (key2Input != null) {
+            key2Input.setText("");
+        }
+        if (pinInput != null) {
+            pinInput.setText("");
+        }
+        if (pinLockToggle != null) {
+            pinLockToggle.setChecked(false);
+        }
+        refreshVaultStatus();
+        toast("API keys cleared");
+    }
+
+    private void refreshVaultStatus() {
+        if (vaultStatus == null) {
+            return;
+        }
+        boolean key1 = SecureVault.hasKey(this, SecureVault.KEY_1);
+        boolean key2 = SecureVault.hasKey(this, SecureVault.KEY_2);
+        String pinStatus;
+        if (!SecureVault.isPinEnabled(this)) {
+            pinStatus = "off";
+        } else {
+            pinStatus = SecureVault.isUnlocked(this) ? "on (unlocked)" : "on (locked)";
+        }
+        vaultStatus.setText("Key 1: " + (key1 ? "saved" : "not saved")
+                + " \u2022 Key 2: " + (key2 ? "saved" : "not saved")
+                + " \u2022 PIN lock: " + pinStatus);
     }
 
     private void addSectionLabel(LinearLayout root, String text) {

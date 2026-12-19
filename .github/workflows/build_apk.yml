@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
       - name: Byte-compile bridge and MCP server
         run: python3 -m py_compile brain_bridge.py android_mcp.py
-      - name: Instant commands and safety gate smoke test
+      - name: Instant commands, Hinglish aliases and safety gate smoke test
         run: |
           python3 - <<'PY'
           import android_mcp, brain_bridge
@@ -34,6 +34,16 @@ jobs:
           assert android_mcp.instant_parse("go back")["action"] == "back"
           assert android_mcp.instant_parse("tap Settings")["params"]["text"] == "Settings"
           assert android_mcp.instant_parse("tell me a joke") is None
+          assert android_mcp.instant_parse("tab Settings")["params"]["text"] == "Settings"
+          assert android_mcp.instant_parse("top Subscribe")["params"]["text"] == "Subscribe"
+          assert android_mcp.instant_parse("niche")["action"] == "scroll_down"
+          assert android_mcp.instant_parse("upar")["action"] == "scroll_up"
+          assert android_mcp.instant_parse("wapas")["action"] == "back"
+          assert android_mcp.instant_parse("likho hello")["params"]["text"] == "hello"
+          risky = android_mcp.instant_parse("tab pay")
+          assert risky["action"] == "tap_text"
+          assert risky["params"]["text"] == "pay"
+          assert brain_bridge.risk_reason(risky["action"], risky["params"]["text"]) is not None
           assert brain_bridge.risk_reason("tap_text", "Delete account") is not None
           assert brain_bridge.risk_reason("tap_text", "Pay now") is not None
           assert brain_bridge.risk_reason("type_text", "my password") is not None
@@ -41,6 +51,8 @@ jobs:
           assert brain_bridge.risk_reason("read_screen", "password") is None
           print("python smoke tests passed")
           PY
+      - name: Run Python unit smoke tests
+        run: python3 -m unittest discover -s tests -v
 
   build:
     name: Build debug APK
@@ -78,28 +90,29 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: freefall-mobile-v0.3.0-debug-apk
+          name: freefall-mobile-v0.4.0-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Rename APK for release
         if: github.event_name != 'pull_request'
-        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.3.0-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.4.0-debug.apk
 
       - name: Publish GitHub Release with APK
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.0
-          name: Freefall-Mobile v0.3.0
+          tag_name: v0.4.0
+          name: Freefall-Mobile v0.4.0
           body: |
-            Freefall-Mobile v0.3.0 debug APK built by GitHub Actions.
+            Freefall-Mobile v0.4.0 debug APK built by GitHub Actions.
 
-            - Organic morphing jelly orb mascot with 7 live states + speech recognition
-            - Accessibility screen agent on http://127.0.0.1:8765
-            - Safety confirmation gate + dry-run support
-            - Termux brain bridge with instant commands and 3-tier failover
+            - Continuous hands-free mic mode with 400ms recovery backoff
+            - Indian-English + Hinglish voice aliases with 5-result candidate matching
+            - Encrypted on-device API key vault (Android Keystore AES/GCM + optional PIN lock)
+            - Direct Gemini HTTPS failover (Key 1 -> Key 2) when Termux bridge is unreachable
+            - Safety confirmation gate + dry-run support preserved
 
             Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions inside the app.
-          files: freefall-mobile-v0.3.0-debug.apk
+          files: freefall-mobile-v0.4.0-debug.apk
           make_latest: true
