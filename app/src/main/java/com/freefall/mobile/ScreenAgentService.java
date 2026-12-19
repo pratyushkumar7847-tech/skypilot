@@ -65,8 +65,8 @@ import java.util.concurrent.TimeUnit;
  *   POST /command  -> {"action": "...", ...}
  *   POST /voice    -> {"text": "..."} instant command or queue for the brain
  *
- * Actions: read_screen, tap_text, tap_xy, scroll_down, scroll_up, back,
- * home, recents, type_text. Every mutating action is checked by SafetyGate;
+ * Actions: read_screen, screenshot, tap_text, tap_xy, scroll_down, scroll_up,
+ * back, home, recents, type_text, open_app. Every mutating action is checked by SafetyGate;
  * risky ones return {"needs_confirmation": true} until {"confirm": true}.
  * {"dry_run": true} reports what would happen without touching the screen.
  */
@@ -76,7 +76,7 @@ public class ScreenAgentService extends AccessibilityService {
     private static final int MAX_ELEMENTS = 120;
     private static final int MAX_BODY_BYTES = 65536;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
+            "read_screen", "screenshot", "tap_text", "tap_xy", "scroll_down", "scroll_up",
             "back", "home", "recents", "type_text", "open_app"));
 
     private static volatile ScreenAgentService instance;
@@ -361,7 +361,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.5.0");
+        o.put("version", "0.6.0");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
@@ -371,8 +371,8 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject infoJson() throws JSONException {
         JSONObject o = healthJson();
         JSONArray actions = new JSONArray();
-        for (String a : new String[]{"read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-                "back", "home", "recents", "type_text", "open_app"}) {
+        for (String a : new String[]{"read_screen", "screenshot", "tap_text", "tap_xy",
+                "scroll_down", "scroll_up", "back", "home", "recents", "type_text", "open_app"}) {
             actions.put(a);
         }
         o.put("actions", actions);
@@ -443,6 +443,13 @@ public class ScreenAgentService extends AccessibilityService {
         switch (action) {
             case "read_screen":
                 return readScreen();
+            case "screenshot": {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    return err("screenshot requires Android 9+ (GLOBAL_ACTION_TAKE_SCREENSHOT)");
+                }
+                out = doGlobal("screenshot", GLOBAL_ACTION_TAKE_SCREENSHOT);
+                break;
+            }
             case "tap_text":
                 out = doTapText(text);
                 break;
@@ -510,6 +517,8 @@ public class ScreenAgentService extends AccessibilityService {
                 return "open app \"" + req.optString("app", req.optString("text", "")) + "\"";
             case "read_screen":
                 return "read visible screen elements";
+            case "screenshot":
+                return "take a screenshot";
             case "scroll_down":
             case "scroll_up":
                 return "scroll " + (action.endsWith("down") ? "down" : "up");
@@ -1214,6 +1223,26 @@ public class ScreenAgentService extends AccessibilityService {
             Thread.currentThread().interrupt();
         }
         return ok[0];
+    }
+
+    /**
+     * Returns true when the active window currently has an editable text field
+     * focused (used by the seamless hybrid mic to auto-append spoken text).
+     */
+    public static boolean hasFocusedInput() {
+        final ScreenAgentService svc = instance;
+        if (svc == null) {
+            return false;
+        }
+        Boolean focused = svc.onMain(() -> {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root == null) {
+                return false;
+            }
+            AccessibilityNodeInfo node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            return node != null && node.isEditable() && node.isEnabled();
+        }, Boolean.FALSE);
+        return Boolean.TRUE.equals(focused);
     }
 
     // ------------------------------------------------------------ screenshot

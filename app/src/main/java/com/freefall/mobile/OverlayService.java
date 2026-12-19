@@ -91,6 +91,7 @@ public class OverlayService extends Service {
     private boolean tucked = false;
     private boolean tuckedOnLeft = false;
     private VoiceSpeaker voiceSpeaker;
+    private AgentRunner activeAgentRunner;
     private ValueAnimator slideAnimator;
     private View edgeTab;
     private WindowManager.LayoutParams edgeTabParams;
@@ -211,6 +212,7 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        abortActiveAgent();
         continuousListening = false;
         sessionActive = false;
         listening = false;
@@ -497,11 +499,14 @@ public class OverlayService extends Service {
             return;
         }
         sessionActive = true;
-        continuousListening = Prefs.isContinuousMic(this);
+        // Seamless always-on hybrid mic: one tap keeps the session active
+        // until the orb is tapped again or the notification STOP MIC fires.
+        continuousListening = true;
         startListening(true);
     }
 
     private void stopListeningSession() {
+        abortActiveAgent();
         boolean wasContinuous = continuousListening;
         boolean wasDictation = dictationMode;
         sessionActive = false;
@@ -699,6 +704,20 @@ public class OverlayService extends Service {
                         return;
                     }
                     listening = false;
+                    boolean continuous = sessionActive && (continuousListening || dictationMode);
+                    boolean recoverable = error == SpeechRecognizer.ERROR_NO_MATCH
+                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                            || error == SpeechRecognizer.ERROR_CLIENT
+                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY;
+                    if (recoverable && continuous) {
+                        // Silent always-on restart: stay in LISTENING with no
+                        // ERROR/IDLE flicker and no restart toast.
+                        if (bubble != null && bubble.getState() != JellyOrbView.State.LISTENING) {
+                            setOrbState(JellyOrbView.State.LISTENING);
+                        }
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                        return;
+                    }
                     setOrbState(JellyOrbView.State.ERROR);
                     String message;
                     switch (error) {
@@ -728,18 +747,10 @@ public class OverlayService extends Service {
                             break;
                     }
                     toast(message);
-                    boolean recoverable = error == SpeechRecognizer.ERROR_NO_MATCH
-                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                            || error == SpeechRecognizer.ERROR_CLIENT
-                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY;
-                    if (recoverable && sessionActive && (continuousListening || dictationMode)) {
-                        continueAfterTurn(RESTART_BACKOFF_MS);
-                    } else {
-                        continuousListening = false;
-                        sessionActive = false;
-                        dictationMode = false;
-                        mainHandler.removeCallbacks(restartListeningRunnable);
-                    }
+                    continuousListening = false;
+                    sessionActive = false;
+                    dictationMode = false;
+                    mainHandler.removeCallbacks(restartListeningRunnable);
                 }
 
                 @Override
@@ -753,15 +764,20 @@ public class OverlayService extends Service {
                     String chosen = dictationMode
                             ? chooseDictationCandidate(matches) : chooseCandidate(matches);
                     if (chosen == null || chosen.isEmpty()) {
-                        setOrbState(JellyOrbView.State.ERROR);
-                        toast("Didn't catch that");
-                        continueAfterTurn(RESTART_BACKOFF_MS);
+                        if (continuousListening || dictationMode) {
+                            if (bubble != null
+                                    && bubble.getState() != JellyOrbView.State.LISTENING) {
+                                setOrbState(JellyOrbView.State.LISTENING);
+                            }
+                            continueAfterTurn(RESTART_BACKOFF_MS);
+                        } else {
+                            setOrbState(JellyOrbView.State.ERROR);
+                            toast("Didn't catch that");
+                            continueAfterTurn(RESTART_BACKOFF_MS);
+                        }
                         return;
                     }
-                    if (handleDictation(chosen)) {
-                        return;
-                    }
-                    sendVoice(chosen);
+                    routeUtterance(chosen);
                 }
 
                 @Override
@@ -778,7 +794,153 @@ public class OverlayService extends Service {
         }
     }
 
-    // ----------------------------------------------------------- voice + HTTP
+    // ---------------------------------------------- hybrid routing + agent
+
+    /**
+     * Smart Hybrid Routing for every spoken utterance:
+     * 1) InstantCommands always win first (even while a text box is focused),
+     * 2) otherwise a focused editable field auto-appends plain speech at the
+     *    cursor unless it looks like a question or multi-step request,
+     * 3) otherwise the multi-step Skydive-style AgentRunner handles the goal.
+     */
+    private void routeUtterance(final String transcript) {
+        String trimmed = transcript == null ? "" : transcript.trim();
+        if (trimmed.isEmpty()) {
+            continueAfterTurn(RESTART_BACKOFF_MS);
+            return;
+        }
+        JSONObject instant = InstantCommands.parse(trimmed);
+        if (instant != null) {
+            String action = instant.optString("action", "");
+            if ("start_dictation".equals(action) || "type_text".equals(action)) {
+                if (handleDictation(trimmed)) {
+                    return;
+                }
+            }
+            if ("stop_dictation".equals(action)) {
+                if (dictationMode && handleDictation(trimmed)) {
+                    return;
+                }
+                stopListeningSession();
+                return;
+            }
+            // screenshot, open app, scroll, tap, back/home/recents, read screen:
+            // execute immediately even if an editable field has focus.
+            sendVoice(trimmed);
+            return;
+        }
+        if (dictationMode) {
+            appendDictation(trimmed);
+            return;
+        }
+        if (ScreenAgentService.hasFocusedInput() && !looksLikeQuestionOrMultiStep(trimmed)) {
+            appendDictation(trimmed);
+            return;
+        }
+        startAgent(trimmed);
+    }
+
+    private static boolean looksLikeQuestionOrMultiStep(String text) {
+        if (text == null) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        String[] hints = {
+                "ye kya hai", "yeh kya hai", "ye kya h", "kya hai", "kya h ",
+                "batao", "bata do", "explain", "samjhao", "samjha do",
+                "search karo", "search kar", "khol kar", "khol ke", "kholo",
+                "khol do", " aur ", " then ", "uske baad", "play ", "chalao",
+                "dhoondo", "dhundo", "find ", "what is", "what's", "whats this",
+                "why ", "how ", "kaise ", "kaun ", "kitna ", "kab ", "kahan ", "?"
+        };
+        for (String hint : hints) {
+            if (lower.contains(hint)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void startAgent(final String goal) {
+        if (!GeminiClient.hasAnyKey(this)) {
+            // No saved vault key: keep the existing Termux bridge queue path.
+            sendVoice(goal);
+            return;
+        }
+        abortActiveAgent();
+        cancelIdleTuck();
+        mainHandler.removeCallbacks(restartListeningRunnable);
+        listening = false;
+        speaking = false;
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        setOrbState(JellyOrbView.State.THINKING);
+        AgentRunner runner = new AgentRunner(this, goal, new AgentRunner.Listener() {
+            @Override
+            public void onThinking(int step, int maxSteps) {
+                if (sessionActive && activeAgentRunner != null) {
+                    setOrbState(JellyOrbView.State.THINKING);
+                }
+            }
+
+            @Override
+            public void onNeedsConfirmation(final String action, final String text,
+                                            final String reason, final int x, final int y,
+                                            final AgentRunner.ConfirmationCallback callback) {
+                if (!sessionActive) {
+                    callback.onResult(false);
+                    return;
+                }
+                setOrbState(JellyOrbView.State.SAFETY_ALERT);
+                showConfirm(action, text, reason, x, y,
+                        () -> {
+                            setOrbState(JellyOrbView.State.THINKING);
+                            callback.onResult(true);
+                        },
+                        () -> callback.onResult(false));
+            }
+
+            @Override
+            public void onFinished(String reply) {
+                if (!sessionActive) {
+                    return;
+                }
+                activeAgentRunner = null;
+                setOrbState(JellyOrbView.State.DONE);
+                speakReplyAndContinue(reply);
+            }
+
+            @Override
+            public void onError(String error) {
+                if (!sessionActive) {
+                    return;
+                }
+                activeAgentRunner = null;
+                setOrbState(JellyOrbView.State.ERROR);
+                toast("SkyPilot: " + error);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+            }
+
+            @Override
+            public void onAborted() {
+                // stopListeningSession already reset the orb and confirm UI.
+            }
+        });
+        activeAgentRunner = runner;
+        runner.start();
+    }
+
+    private void abortActiveAgent() {
+        AgentRunner runner = activeAgentRunner;
+        activeAgentRunner = null;
+        if (runner != null) {
+            runner.abort();
+        }
+    }
 
     private void sendVoice(final String text) {
         toast("Heard: " + text);
@@ -1007,6 +1169,21 @@ public class OverlayService extends Service {
         }
         if (resp.optBoolean("ok", false)) {
             String action = resp.optString("action", "");
+            if ("screenshot".equals(action)) {
+                if (resp.optBoolean("dry_run", false)) {
+                    toast("Dry run: would " + resp.optString("would_run", "take a screenshot"));
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                } else {
+                    setOrbState(JellyOrbView.State.DONE);
+                    toast("Screenshot le liya");
+                    if (Prefs.isVoiceRepliesEnabled(OverlayService.this)) {
+                        speakReplyAndContinue("Screenshot le liya", false);
+                    } else {
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                    }
+                }
+                return;
+            }
             if ("read_screen".equals(action)) {
                 String summary = summarizeReadScreen(resp);
                 setOrbState(JellyOrbView.State.READ_SCREEN);
@@ -1096,12 +1273,18 @@ public class OverlayService extends Service {
      * resumes listening cleanly once playback finishes.
      */
     private void speakReplyAndContinue(final String text) {
+        speakReplyAndContinue(text, true);
+    }
+
+    private void speakReplyAndContinue(final String text, final boolean showBubble) {
         final String reply = text == null ? "" : text.trim();
         if (reply.isEmpty()) {
             continueAfterTurn(RESTART_BACKOFF_MS);
             return;
         }
-        showReplyBubble(reply);
+        if (showBubble) {
+            showReplyBubble(reply);
+        }
         cancelIdleTuck();
         mainHandler.removeCallbacks(restartListeningRunnable);
         listening = false;
@@ -1114,8 +1297,15 @@ public class OverlayService extends Service {
         }
         if (!Prefs.isVoiceRepliesEnabled(this) || voiceSpeaker == null) {
             speaking = false;
-            setOrbState(JellyOrbView.State.IDLE);
-            continueAfterTurn(RESTART_BACKOFF_MS);
+            if (sessionActive && (continuousListening || dictationMode)) {
+                if (bubble != null) {
+                    setOrbState(JellyOrbView.State.LISTENING);
+                }
+                continueAfterTurn(RESTART_BACKOFF_MS);
+            } else {
+                setOrbState(JellyOrbView.State.IDLE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+            }
             return;
         }
         voiceSpeaker.speak(reply, () -> {
@@ -1125,6 +1315,9 @@ public class OverlayService extends Service {
                 return;
             }
             if (continuousListening || dictationMode) {
+                if (bubble != null) {
+                    setOrbState(JellyOrbView.State.LISTENING);
+                }
                 continueAfterTurn(450L);
             } else {
                 setOrbState(JellyOrbView.State.IDLE);
@@ -1397,8 +1590,23 @@ public class OverlayService extends Service {
 
     private void showConfirm(final String action, final String text, String reason,
                              final int x, final int y) {
+        showConfirm(action, text, reason, x, y,
+                () -> executeConfirmed(action, text, x, y),
+                () -> {
+                    setOrbState(JellyOrbView.State.IDLE);
+                    toast("Cancelled");
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                });
+    }
+
+    private void showConfirm(final String action, final String text, final String reason,
+                             final int x, final int y, final Runnable onConfirm,
+                             final Runnable onCancel) {
         mainHandler.post(() -> {
             if (!sessionActive) {
+                if (onCancel != null) {
+                    onCancel.run();
+                }
                 return;
             }
             removeConfirm();
@@ -1446,13 +1654,15 @@ public class OverlayService extends Service {
 
             cancel.setOnClickListener(v -> {
                 removeConfirm();
-                setOrbState(JellyOrbView.State.IDLE);
-                toast("Cancelled");
-                continueAfterTurn(RESTART_BACKOFF_MS);
+                if (onCancel != null) {
+                    onCancel.run();
+                }
             });
             confirm.setOnClickListener(v -> {
                 removeConfirm();
-                executeConfirmed(action, text, x, y);
+                if (onConfirm != null) {
+                    onConfirm.run();
+                }
             });
 
             int width = Math.min(screenWidth - dp(32), dp(320));
@@ -1469,6 +1679,9 @@ public class OverlayService extends Service {
             } catch (Exception e) {
                 Log.e(TAG, "cannot show confirm panel", e);
                 toast("Could not show confirmation; action cancelled");
+                if (onCancel != null) {
+                    onCancel.run();
+                }
             }
         });
     }

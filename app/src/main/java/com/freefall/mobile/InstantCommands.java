@@ -12,9 +12,9 @@ import java.util.regex.Pattern;
  * grammar resolved locally in well under a millisecond, before any model or
  * network call.
  *
- * Supported: read screen, scroll down/up, back, home, recents,
+ * Supported: screenshot, read screen, scroll down/up, back, home, recents,
  * open/launch &lt;app&gt;, &lt;app&gt; kholo, &lt;app&gt; open karo,
- * start/stop dictation, tap/click &lt;text&gt;, tap/click &lt;x&gt; &lt;y&gt;,
+ * start/stop dictation/mic, tap/click &lt;text&gt;, tap/click &lt;x&gt; &lt;y&gt;,
  * type &lt;text&gt;.
  */
 public final class InstantCommands {
@@ -22,6 +22,13 @@ public final class InstantCommands {
             "^(?:please\\s+|hey\\s+freefall[,\\s]+|freefall[,\\s]+|can you\\s+|could you\\s+)+",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PLEASE_SUFFIX = Pattern.compile("\\s+please[.!]*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SCREENSHOT = Pattern.compile(
+            "^(?:screenshot|screen\\s*shot|take\\s+(?:a\\s+)?screenshot|"
+                    + "capture\\s+(?:the\\s+)?screen(?:shot)?|"
+                    + "screenshot\\s+(?:maro|maaro|lo|le\\s+lo|lelo|kheencho|khincho|kholo?)|"
+                    + "screen\\s*shot\\s+(?:maro|lo)|"
+                    + "स्क्रीनशॉट(?:\\s+(?:मारो|लो|ले\\s+लो))?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern READ = Pattern.compile(
             "^(?:read(?:\\s+(?:the\\s+)?screen)?|reed\\s+screen|red\\s+screen|screen\\s+padho|"
                     + "रीड\\s+स्क्रीन|whats\\s+on(?:\\s+the\\s+)?screen|"
@@ -63,8 +70,10 @@ public final class InstantCommands {
             "^(?:start\\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)(?:\\s+.+)?$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern STOP_DICTATION = Pattern.compile(
-            "^(?:stop\\s+typing|stop\\s+dictation|band\\s+karo|band\\s+kar\\s+do|band\\s+kar|"
-                    + "typing\\s+band\\s+karo|typing\\s+band|टाइपिंग\\s+बंद(?:\\s+करो)?|बंद\\s+करो)$",
+            "^(?:stop\\s+typing|stop\\s+dictation|stop\\s+mic|mic\\s+band(?:\\s+karo)?|"
+                    + "band\\s+karo|band\\s+kar\\s+do|band\\s+kar|"
+                    + "typing\\s+band\\s+karo|typing\\s+band|"
+                    + "माइक\\s+बंद(?:\\s+करो)?|टाइपिंग\\s+बंद(?:\\s+करो)?|बंद\\s+करो)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern OPEN_APP_PREFIX = Pattern.compile(
             "^(?:open|launch)\\s+(?:(?:the\\s+)?app\\s+)?(.+)$",
@@ -92,6 +101,9 @@ public final class InstantCommands {
 
         String lower = phrase.toLowerCase(Locale.ROOT);
         try {
+            if (SCREENSHOT.matcher(lower).matches()) {
+                return cmd("screenshot", new JSONObject());
+            }
             if (READ.matcher(lower).matches()) {
                 return cmd("read_screen", new JSONObject());
             }

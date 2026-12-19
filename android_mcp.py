@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.5.0: Zero-dependency Android Screen-Control MCP Server.
+"""Freefall-Mobile v0.6.0: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
 Freefall-Mobile Android app's own loopback agent on http://127.0.0.1:8765, so
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -58,7 +58,7 @@ def read_token_from_env(path: Optional[Path] = None) -> str:
 
 ACTIONS = (
     "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-    "back", "home", "recents", "type_text", "open_app",
+    "back", "home", "recents", "type_text", "open_app", "screenshot",
 )
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
@@ -101,8 +101,18 @@ _START_DICTATION = re.compile(
     r"^(?:start\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)$", re.I
 )
 _STOP_DICTATION = re.compile(
-    r"^(?:stop\s+typing|stop\s+dictation|band\s+karo|band\s+kar\s+do|band\s+kar|"
-    r"typing\s+band\s+karo|typing\s+band|टाइपिंग\s+बंद(?:\s+करो)?|बंद\s+करो)$",
+    r"^(?:stop\s+typing|stop\s+dictation|stop\s+mic|mic\s+band(?:\s+karo)?|"
+    r"band\s+karo|band\s+kar\s+do|band\s+kar|"
+    r"typing\s+band\s+karo|typing\s+band|"
+    r"माइक\s+बंद(?:\s+करो)?|टाइपिंग\s+बंद(?:\s+करो)?|बंद\s+करो)$",
+    re.I,
+)
+_SCREENSHOT = re.compile(
+    r"^(?:screenshot|screen\s*shot|take\s+(?:a\s+)?screenshot|"
+    r"capture\s+(?:the\s+)?screen(?:shot)?|"
+    r"screenshot\s+(?:maro|maaro|lo|le\s+lo|lelo|kheencho|khincho|kholo?)|"
+    r"screen\s*shot\s+(?:maro|lo)|"
+    r"स्क्रीनशॉट(?:\s+(?:मारो|लो|ले\s+लो))?)$",
     re.I,
 )
 _OPEN_APP_PREFIX = re.compile(r"^(?:open|launch)\s+(?:(?:the\s+)?app\s+)?(.+)$", re.I)
@@ -157,6 +167,8 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
     if not phrase:
         return None
     lower = phrase.lower()
+    if _SCREENSHOT.match(lower):
+        return {"action": "screenshot", "params": {}}
     if _READ.match(lower):
         return {"action": "read_screen", "params": {}}
     if _SCROLL_DOWN.match(lower):
@@ -290,6 +302,8 @@ TOOLS: List[Dict[str, Any]] = [
      "inputSchema": _schema()},
     {"name": "read_screen", "description": "Read visible screen elements (text, descriptions, buttons, tap centers, bounds).",
      "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "screenshot", "description": "Take a screenshot using Android AccessibilityService GLOBAL_ACTION_TAKE_SCREENSHOT (Android 9+).",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
     {"name": "tap_text", "description": "Tap the visible element whose text or description matches. Safety gate asks before risky taps.",
      "inputSchema": _schema({"text": {"type": "string"}, **_DRY}, ["text"])},
     {"name": "tap_xy", "description": "Tap screen pixel (x, y). Safety gate asks for risky targets when known.",
@@ -317,6 +331,8 @@ def call_tool(base_url: str, name: str, args: Dict[str, Any], token: str = "") -
         return agent_health(base_url, token=token)
     if name == "read_screen":
         return agent_screen(base_url, token=token)
+    if name == "screenshot":
+        return agent_command(base_url, "screenshot", dry_run=dry, confirm=confirm, token=token)
     if name == "tap_text":
         return agent_command(base_url, "tap_text", dry_run=dry, confirm=confirm,
                              params={"text": str(args.get("text", ""))}, token=token)
@@ -399,7 +415,7 @@ def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dic
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.5.0 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.6.0 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
     parser.add_argument("--token", default=None,
                         help="bearer token (default: SKY_PILOT_TOKEN from .env)")

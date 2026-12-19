@@ -58,6 +58,24 @@ class InstantCommandSmokeTest(unittest.TestCase):
                 self.assertEqual(got["action"], action)
                 self.assertEqual(got["params"], params)
 
+    def test_screenshot_instant_aliases(self):
+        for phrase in (
+            "screenshot",
+            "Screenshot",
+            "take screenshot",
+            "take a screenshot",
+            "screenshot maro",
+            "screenshot maaro",
+            "screenshot lo",
+            "स्क्रीनशॉट",
+            "please screenshot",
+        ):
+            with self.subTest(phrase=phrase):
+                got = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(got, f"did not parse: {phrase!r}")
+                self.assertEqual(got["action"], "screenshot")
+                self.assertEqual(got["params"], {})
+
     def test_open_app_instant_commands(self):
         cases = [
             ("open Chrome", "Chrome"),

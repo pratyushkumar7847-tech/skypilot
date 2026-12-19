@@ -40,6 +40,10 @@ jobs:
           assert android_mcp.instant_parse("upar")["action"] == "scroll_up"
           assert android_mcp.instant_parse("wapas")["action"] == "back"
           assert android_mcp.instant_parse("likho hello")["params"]["text"] == "hello"
+          assert android_mcp.instant_parse("screenshot")["action"] == "screenshot"
+          assert android_mcp.instant_parse("take screenshot")["action"] == "screenshot"
+          assert android_mcp.instant_parse("screenshot maro")["action"] == "screenshot"
+          assert android_mcp.instant_parse("स्क्रीनशॉट")["action"] == "screenshot"
           risky = android_mcp.instant_parse("tab pay")
           assert risky["action"] == "tap_text"
           assert risky["params"]["text"] == "pay"
@@ -90,22 +94,22 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: freefall-mobile-v0.5.0-debug-apk
+          name: freefall-mobile-v0.6.0-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Rename APK for release
         if: github.event_name != 'pull_request'
-        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.5.0-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.6.0-debug.apk
 
       - name: Publish GitHub Release with APK
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.5.0
-          name: Freefall-Mobile v0.5.0
+          tag_name: v0.6.0
+          name: Freefall-Mobile v0.6.0
           body: |
-            Freefall-Mobile v0.5.0 debug APK built by GitHub Actions.
+            Freefall-Mobile v0.6.0 debug APK built by GitHub Actions.
 
             - Smart dual-mode Gemini brain (gemini-3.5-flash-lite, Key 1 -> Key 2 failover):
               answers questions in natural Hindi/Hinglish spoken "reply" + phone actions
@@ -119,8 +123,14 @@ jobs:
             - Dismissible translucent reply bubble near the orb (~6 seconds)
             - Auto-hide edge peek: after 5s IDLE the orb tucks into a 12dp 35% alpha edge tab;
               tapping the tab slides the orb back out and starts listening
-            - Voice replies toggle in Section 5; existing Sections 1-4 UI unchanged
+            - Seamless always-on hybrid mic: tap orb once for active continuous listening;
+              instant commands always win, focused text fields auto-append speech at cursor,
+              everything else goes to the multi-step agent loop
+            - Instant `screenshot` command via GLOBAL_ACTION_TAKE_SCREENSHOT (Android 9+)
+            - Skydive-style multi-step autonomous agent loop (max 6 steps, 1200ms settle,
+              Gemini vision planning, SafetyGate pause/confirm, spoken final reply)
+            - Auto-hide edge peek, VoiceSpeaker and Sections 1-5 UI preserved
 
             Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions inside the app.
-          files: freefall-mobile-v0.5.0-debug.apk
+          files: freefall-mobile-v0.6.0-debug.apk
           make_latest: true

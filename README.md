@@ -1,4 +1,4 @@
-# SkyPilot v0.5.0
+# SkyPilot v0.6.0
 
 A plain-Java Android screen-control agent with a floating microphone bubble and a
 Termux "brain bridge" — **no Wi-Fi, no ADB, no Wireless Debugging and no root
@@ -8,39 +8,47 @@ own loopback interface (`127.0.0.1`).
 Built as a lean follow-up to [Freefall](https://github.com/walidboulanouar/freefall)
 and the v0.1 ADB-only MCP server.
 
-**v0.5.0 additions:** smart dual-mode Gemini brain (`gemini-3.5-flash-lite`) that answers
-questions in natural Hindi/Hinglish spoken `reply` and still controls the phone, optional
-resized JPEG screenshot vision attachment via `AccessibilityService.takeScreenshot` (Android
-11+, no MediaProjection popup, no root), spoken replies via Gemini TTS
-(`gemini-2.5-flash-preview-tts`, voice Aoede, 24kHz PCM through AudioTrack) with instant
-Android TextToSpeech hi-IN/en-IN fallback, dismissible translucent reply bubble, and auto-hide
-edge peek: after 5s IDLE the orb tucks into a 12dp 35%-alpha edge tab that slides the full orb
-back out and starts listening when tapped.
+**v0.6.0 additions:** seamless always-on hybrid mic routing (tap once for an active session
+until tapped again or notification `STOP MIC`; orb stays steady in `LISTENING` during silent
+continuous restarts; instant commands always win; focused text fields auto-append speech at
+the cursor with clipboard fallback; questions and multi-step requests go to the agent loop),
+instant `screenshot` command via `GLOBAL_ACTION_TAKE_SCREENSHOT` (Android 9+), and a
+Skydive-style multi-step autonomous agent loop (`AgentRunner.java`, max 6 steps, 1200ms settle
+after UI actions, Gemini `gemini-3.5-flash-lite` Key 1 -> Key 2 failover with screen elements
+and vision screenshots, SafetyGate pause/confirm, spoken final reply).
+
+**Earlier features retained:** smart dual-mode Gemini brain that answers questions in natural
+Hindi/Hinglish spoken `reply`, resized JPEG screenshot vision attachment via
+`AccessibilityService.takeScreenshot` (Android 11+, no MediaProjection popup, no root),
+spoken replies via Gemini TTS (`gemini-2.5-flash-preview-tts`, voice Aoede, 24kHz PCM through
+AudioTrack) with instant Android TextToSpeech hi-IN/en-IN fallback, dismissible translucent
+reply bubble, and auto-hide edge peek after 5s IDLE into a 12dp 35%-alpha edge tab.
 
 ---
 
-## What is in v0.5.0
+## What is in v0.6.0
 
 | Piece | File | Purpose |
 | --- | --- | --- |
-| Floating jelly orb + mic | `app/src/main/java/com/freefall/mobile/OverlayService.java` | Draggable 84dp jelly orb overlay that docks to a screen edge, auto-hides into a slim translucent edge tab after 5s IDLE, and listens when tapped (on-device `SpeechRecognizer`). Tap once for continuous hands-free listening, tap again to stop. |
+| Floating jelly orb + mic | `app/src/main/java/com/freefall/mobile/OverlayService.java` | Draggable 84dp jelly orb overlay that docks to a screen edge, auto-hides into a slim translucent edge tab after 5s IDLE, and listens when tapped. Tap once for always-on continuous hybrid mic (steady `LISTENING` during silent restarts), tap again or notification `STOP MIC` to stop. Routes instant commands first, auto-types into focused text fields, otherwise starts the multi-step agent loop. |
 | Morphing orb mascot | `app/src/main/java/com/freefall/mobile/JellyOrbView.java` | Zero-dependency Canvas mascot with 7 live states: IDLE, LISTENING, READ_SCREEN, THINKING, DONE, SAFETY_ALERT, ERROR. |
-| Screen agent | `app/src/main/java/com/freefall/mobile/ScreenAgentService.java` | `AccessibilityService` exposing actions on **http://127.0.0.1:8765** plus on-demand `takeScreenshot` JPEG capture on Android 11+. |
+| Screen agent | `app/src/main/java/com/freefall/mobile/ScreenAgentService.java` | `AccessibilityService` exposing actions on **http://127.0.0.1:8765** (including instant `screenshot` via `GLOBAL_ACTION_TAKE_SCREENSHOT`), `hasFocusedInput()` for hybrid typing, and on-demand `takeScreenshot` JPEG capture on Android 11+. |
 | Spoken replies | `app/src/main/java/com/freefall/mobile/VoiceSpeaker.java` | Gemini TTS (`gemini-2.5-flash-preview-tts`, Aoede, Key 1 -> Key 2 failover, 24kHz 16-bit mono PCM via AudioTrack) with instant built-in TextToSpeech `hi-IN` / `en-IN` fallback. |
 | Safety gate | `app/src/main/java/com/freefall/mobile/SafetyGate.java` | Forces explicit confirmation before risky actions; dry-run never touches the screen. |
-| Instant commands | `app/src/main/java/com/freefall/mobile/InstantCommands.java` | Freefall-style local English + Indian-English/Hinglish grammar resolved in under 1 ms. |
+| Instant commands | `app/src/main/java/com/freefall/mobile/InstantCommands.java` | Freefall-style local English + Indian-English/Hinglish grammar resolved in under 1 ms (`screenshot`, `open <app>`, `scroll`, `tap`, `back`, `home`, `recents`, `read screen`, `stop mic`/`band karo`, typing). |
+| Multi-step agent loop | `app/src/main/java/com/freefall/mobile/AgentRunner.java` | Skydive-style bounded autonomous loop: max 6 steps, 1200ms settle after UI actions, goal + history + screen elements + vision screenshot planning, SafetyGate pause/confirm, immediate abort on tap/STOP MIC, spoken final reply. |
 | Encrypted key vault | `app/src/main/java/com/freefall/mobile/SecureVault.java` | Android Keystore AES/GCM/NoPadding storage for Gemini keys, with optional PBKDF2-HMAC-SHA256 + salt PIN lock. |
-| Direct Gemini fallback | `app/src/main/java/com/freefall/mobile/GeminiClient.java` | Dual-mode HTTPS Gemini brain (`gemini-3.5-flash-lite`) with question `reply` mode, optional screenshot `inline_data`, code-fence stripping and plain-text reply fallback, Key 1 -> Key 2 failover. |
+| Direct Gemini fallback | `app/src/main/java/com/freefall/mobile/GeminiClient.java` | Dual-mode HTTPS Gemini brain (`gemini-3.5-flash-lite`) with question `reply` mode, `planStep()` multi-step planning (`done`, `screenshot`), optional screenshot `inline_data`, code-fence stripping and plain-text reply fallback, Key 1 -> Key 2 failover. |
 | Setup screen | `app/src/main/java/com/freefall/mobile/MainActivity.java` | Permission buttons, bubble start/stop, dry-run switch, agent health check, and appended API Keys & Continuous Mic section (with voice replies toggle). |
 | MCP server | `android_mcp.py` | Zero-dependency MCP stdio server exposing the phone actions (HTTP transport, replaces the v0.1 ADB server). |
 | Termux brain bridge | `brain_bridge.py` | Instant commands + 3-tier failover (primary MCP -> `GEMINI_API_KEY_1` -> `GEMINI_API_KEY_2` on 429/quota). |
-| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.5.0` Release. |
+| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.6.0` Release. |
 
 ## Quick start
 
 ### 1. Install the APK
 
-Download `freefall-mobile-v0.5.0-debug.apk` from the repository's
+Download `freefall-mobile-v0.6.0-debug.apk` from the repository's
 **Releases** page (or from the **Actions** run artifacts). Open it on the phone
 and allow "Install unknown apps" for your browser/file manager.
 
@@ -60,14 +68,27 @@ Tap **Check local agent** in the app; it should report
 
 ### 3. Use it
 
-- Tap the docked bubble and speak an instant command:
-  `scroll down`, `scroll up`, `back`, `home`, `recents`, `read screen`,
-  `tap Settings`, `tap 540 1200`, `type hello world`.
+- Tap the docked bubble once to start the always-on hybrid mic (tap again or
+  notification `STOP MIC` to stop). Speak an instant command:
+  `screenshot`, `scroll down`, `scroll up`, `back`, `home`, `recents`,
+  `read screen`, `open YouTube`, `tap Settings`, `tap 540 1200`,
+  `type hello world`. Instant commands execute immediately even while a text
+  box is focused.
 - Indian-English/Hinglish aliases are recognized too: `tab Settings`,
   `top Subscribe`, `niche`, `upar`, `wapas`, `likho hello`, etc.
-- Continuous hands-free mode is ON by default (`Keep mic listening until tapped
-  again` in Section 5): tap the orb once to start, tap again to stop. It uses
-  `en-IN` recognition with 5 candidates and restarts after a 400 ms backoff.
+- Silence/restart errors keep the orb steadily in `LISTENING` with the restart
+  beep muted, pausing only while TTS is speaking or an action is running.
+- When an editable text field is focused and the phrase is not a question or
+  multi-step request, speech is appended cleanly at the cursor (with clipboard
+  fallback) without manually saying "type" or "stop typing". Questions
+  (`ye kya hai`, `batao`, `explain`) and multi-step goals go to the agent loop.
+- Instant `screenshot` (`take screenshot`, `screenshot maro`, `screenshot lo`,
+  `स्क्रीनशॉट`) uses Android's `GLOBAL_ACTION_TAKE_SCREENSHOT`, briefly flashes
+  DONE, and speaks "Screenshot le liya" when voice replies are enabled.
+- Multi-step goals (e.g. "YouTube kholo aur Class 10 Science search karo") run
+  up to 6 planning steps with 1200ms settle waits, screen context and vision on
+  step 1, SafetyGate confirmation for risky steps, immediate abort on orb tap or
+  `STOP MIC`, and a spoken final reply via VoiceSpeaker.
 - Non-instant commands go to the Termux brain bridge; if the bridge is not
   reachable and keys are saved in the encrypted vault, `GeminiClient` calls
   Gemini directly (Key 1 -> Key 2 failover on 429/quota) and still goes through
@@ -111,8 +132,8 @@ python3 brain_bridge.py --voice-loop       # process phrases queued by the bubbl
   ScreenAgentService (AccessibilityService)  ◄── Accessibility node tree + gestures
         │  SafetyGate (confirm risky taps/types; dry-run supported)
         ▼
-  screen actions: read_screen, tap_text, tap_xy,
-                  scroll_down, scroll_up, back, home, recents, type_text
+  screen actions: read_screen, screenshot, tap_text, tap_xy,
+                  scroll_down, scroll_up, back, home, recents, type_text, open_app
         ▲
         │  loopback HTTP (no Wi-Fi / ADB / root)
   brain_bridge.py (Termux)
@@ -129,7 +150,7 @@ Binds only to `127.0.0.1:8765`.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Open status check: `{"ok":true,"version":"0.5.0","accessibility":true,"dry_run":false}` |
+| `GET` | `/health` | Open status check: `{"ok":true,"version":"0.6.0","accessibility":true,"dry_run":false}` |
 | `GET` | `/screen` | Bearer token required. Same as `read_screen`: visible labels, bounds, centers, clickable/editable flags. |
 | `GET` | `/voice?since=<ts>` | Bearer token required. Poll the last queued non-instant voice transcript. |
 | `POST` | `/command` | Bearer token required. Run an action (JSON body). |
@@ -140,6 +161,7 @@ Binds only to `127.0.0.1:8765`.
 | Action | Parameters | Notes |
 | --- | --- | --- |
 | `read_screen` | none | Visible elements from the active window. |
+| `screenshot` | none | Instant system screenshot through `GLOBAL_ACTION_TAKE_SCREENSHOT` (Android 9+). |
 | `tap_text` | `text` | Matches text or content-description (exact first, then substring); clicks the clickable ancestor, otherwise taps its center. |
 | `tap_xy` | `x`, `y` | Accessibility gesture at pixel coordinates. |
 | `scroll_down` / `scroll_up` | none | `ACTION_SCROLL_FORWARD/BACKWARD` on a scrollable node, falling back to a swipe gesture. |
@@ -244,14 +266,14 @@ and runs whatever non-instant phrases were spoken.
 
 ## MCP server (`android_mcp.py`)
 
-Zero-dependency MCP stdio server (v0.5.0, HTTP transport to the app):
+Zero-dependency MCP stdio server (v0.6.0, HTTP transport to the app):
 
 ```bash
 python3 ~/freefall-mobile/android_mcp.py            # MCP stdio server
 python3 ~/freefall-mobile/android_mcp.py --health   # connectivity check
 ```
 
-Tools: `phone_health`, `read_screen`, `tap_text`, `tap_xy`, `scroll_down`,
+Tools: `phone_health`, `read_screen`, `screenshot`, `tap_text`, `tap_xy`, `scroll_down`,
 `scroll_up`, `back`, `home`, `recents`, `type_text`, `instant_cmd`, `decide`.
 Mutation tools default to `dry_run: true` and require `confirm: true` for risky
 targets (enforced again by the app). Point OpenCode/Antigravity or any MCP
@@ -276,9 +298,9 @@ so builds are small and fast.
 
 1. Python syntax + instant-command/safety smoke test.
 2. Debug APK build on `ubuntu-latest` with JDK 17 and the Android SDK.
-3. Uploads artifact `freefall-mobile-v0.5.0-debug-apk`.
-4. On `main` / manual runs, publishes `freefall-mobile-v0.5.0-debug.apk` to the
-   **v0.5.0** GitHub Release for direct public download.
+3. Uploads artifact `freefall-mobile-v0.6.0-debug-apk`.
+4. On `main` / manual runs, publishes `freefall-mobile-v0.6.0-debug.apk` to the
+   **v0.6.0** GitHub Release for direct public download.
 
 ## Repository layout
 
@@ -287,7 +309,7 @@ freefall-mobile/
 ├── .github/workflows/build_apk.yml
 ├── .env.example            # committed template (no secrets)
 ├── .gitignore              # ignores .env, build outputs, APKs
-├── android_mcp.py          # MCP stdio server v0.5.0 (HTTP transport)
+├── android_mcp.py          # MCP stdio server v0.6.0 (HTTP transport)
 ├── brain_bridge.py         # Termux bridge: instant + 3-tier failover
 ├── tests/test_smoke.py     # Zero-dependency Python smoke tests
 ├── app/
@@ -301,6 +323,7 @@ freefall-mobile/
 │       │   ├── SafetyGate.java
 │       │   ├── InstantCommands.java
 │       │   ├── GeminiClient.java
+│       │   ├── AgentRunner.java
 │       │   ├── VoiceSpeaker.java
 │       │   ├── SecureVault.java
 │       │   ├── AgentClient.java
