@@ -35,7 +35,7 @@ public final class GeminiClient {
     private static final int READ_TIMEOUT_MS = 30000;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
             "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-            "back", "home", "recents", "type_text"));
+            "back", "home", "recents", "type_text", "open_app"));
 
     private static final String SYSTEM_PROMPT = "You control an Android phone through Freefall-Mobile.\n"
             + "Reply with exactly ONE JSON object and nothing else:\n"
@@ -49,7 +49,8 @@ public final class GeminiClient {
             + "- back         {}\n"
             + "- home         {}\n"
             + "- recents      {}\n"
-            + "- type_text    {\"text\": \"<exact text to type>\"}\n\n"
+            + "- type_text    {\"text\": \"<exact text to type>\"}\n"
+            + "- open_app     {\"app\": \"<installed app name, e.g. Chrome or Settings>\"}\n\n"
             + "Rules:\n"
             + "- Choose exactly one action per request.\n"
             + "- Prefer tap_text with the exact visible label over tap_xy; use tap_xy only when given coordinates or when no label exists.\n"
@@ -77,6 +78,62 @@ public final class GeminiClient {
     }
 
     /**
+     * Sends a tiny test prompt with gemini-2.5-flash through Key 1 and, on
+     * 429/quota or provider errors, fails over to Key 2. Returns either
+     * "OK (Key 1)" / "OK (Key 2)" or the exact redacted HTTP error reason.
+     */
+    public static String testKey(Context context) {
+        String key1 = SecureVault.getKey(context, SecureVault.KEY_1);
+        String key2 = SecureVault.getKey(context, SecureVault.KEY_2);
+        if (key1.isEmpty() && key2.isEmpty()) {
+            return "No API key saved or vault is locked";
+        }
+        String[] keys = new String[]{key1, key2};
+        StringBuilder errors = new StringBuilder();
+        for (int i = 0; i < keys.length; i++) {
+            String key = keys[i];
+            String label = "Key " + (i + 1);
+            if (key.isEmpty()) {
+                if (errors.length() > 0) {
+                    errors.append("; ");
+                }
+                errors.append(label).append(": not saved");
+                continue;
+            }
+            try {
+                testWithKey(key);
+                return "OK (" + label + ")";
+            } catch (Exception e) {
+                if (errors.length() > 0) {
+                    errors.append("; ");
+                }
+                String message = e.getMessage() == null ? "Gemini request failed" : e.getMessage();
+                errors.append(label).append(": ").append(redact(message, key));
+            }
+        }
+        return errors.toString();
+    }
+
+    private static void testWithKey(String key) throws Exception {
+        JSONObject userPart = new JSONObject();
+        userPart.put("text", "Reply with exactly: OK");
+        JSONObject userContent = new JSONObject();
+        userContent.put("role", "user");
+        userContent.put("parts", new JSONArray().put(userPart));
+        JSONObject generationConfig = new JSONObject();
+        generationConfig.put("temperature", 0);
+        generationConfig.put("maxOutputTokens", 16);
+        JSONObject payload = new JSONObject();
+        payload.put("contents", new JSONArray().put(userContent));
+        payload.put("generationConfig", generationConfig);
+        String responseText = requestWithKey(key, payload);
+        String reply = extractText(responseText, key);
+        if (reply.trim().isEmpty()) {
+            throw new GeminiException("Gemini returned an empty response");
+        }
+    }
+
+    /**
      * Returns {"action": "...", "params": {...}} from Key 1, failing over to
      * Key 2 on 429/quota or provider errors.
      */
@@ -86,7 +143,7 @@ public final class GeminiClient {
         if (key1.isEmpty() && key2.isEmpty()) {
             throw new GeminiException("no API key saved or encrypted vault is locked");
         }
-        String screenContext = screenContext();
+        String screenContext = screenContext(context);
         Exception last = null;
         String[] keys = new String[]{key1, key2};
         for (int i = 0; i < keys.length; i++) {
@@ -141,6 +198,11 @@ public final class GeminiClient {
         payload.put("contents", new JSONArray().put(userContent));
         payload.put("generationConfig", generationConfig);
 
+        String responseText = requestWithKey(key, payload);
+        return parseDecision(responseText, key);
+    }
+
+    private static String requestWithKey(String key, JSONObject payload) throws Exception {
         String url = String.format(Locale.ROOT, ENDPOINT, MODEL)
                 + "?key=" + URLEncoder.encode(key, StandardCharsets.UTF_8.name());
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
@@ -160,18 +222,75 @@ public final class GeminiClient {
             InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String responseText = readAll(stream);
             if (code >= 400) {
-                String lowered = responseText.toLowerCase(Locale.ROOT);
+                String detail = extractErrorMessage(responseText);
+                if (detail.isEmpty()) {
+                    detail = "request failed";
+                }
+                String lowered = (responseText + " " + detail).toLowerCase(Locale.ROOT);
+                String message = redact("HTTP " + code + ": " + detail, key);
                 if (code == 429 || lowered.contains("resource_exhausted")
                         || lowered.contains("quota") || lowered.contains("rate limit")
                         || lowered.contains("rate_limit")) {
-                    throw new QuotaException("HTTP " + code + ": quota or rate limit exceeded");
+                    throw new QuotaException(message);
                 }
-                throw new GeminiException(redact("HTTP " + code + ": " + responseText, key));
+                throw new GeminiException(message);
             }
-            return parseDecision(responseText, key);
+            return responseText;
         } finally {
             conn.disconnect();
         }
+    }
+
+    private static String extractErrorMessage(String responseText) {
+        if (responseText == null || responseText.trim().isEmpty()) {
+            return "";
+        }
+        try {
+            JSONObject data = new JSONObject(responseText);
+            JSONObject err = data.optJSONObject("error");
+            if (err != null) {
+                String message = err.optString("message", "").trim();
+                String status = err.optString("status", "").trim();
+                if (!message.isEmpty()) {
+                    return status.isEmpty() ? message : status + " - " + message;
+                }
+                return status;
+            }
+        } catch (Exception ignored) {
+        }
+        return responseText.trim();
+    }
+
+    private static String extractText(String responseText, String key) throws Exception {
+        JSONObject data;
+        try {
+            data = new JSONObject(responseText);
+        } catch (Exception e) {
+            throw new GeminiException("Gemini returned a non-JSON HTTP body");
+        }
+        if (data.has("error")) {
+            JSONObject err = data.optJSONObject("error");
+            String message = err == null ? "unknown Gemini error" : err.optString("message", "unknown Gemini error");
+            throw new GeminiException(redact(message, key));
+        }
+        JSONArray candidates = data.optJSONArray("candidates");
+        if (candidates == null || candidates.length() == 0) {
+            throw new GeminiException("Gemini response had no candidates");
+        }
+        JSONObject first = candidates.optJSONObject(0);
+        JSONObject content = first == null ? null : first.optJSONObject("content");
+        JSONArray parts = content == null ? null : content.optJSONArray("parts");
+        if (parts == null) {
+            throw new GeminiException("Gemini returned an empty response");
+        }
+        StringBuilder textOut = new StringBuilder();
+        for (int i = 0; i < parts.length(); i++) {
+            JSONObject part = parts.optJSONObject(i);
+            if (part != null) {
+                textOut.append(part.optString("text", ""));
+            }
+        }
+        return textOut.toString().trim();
     }
 
     private static JSONObject parseDecision(String responseText, String key) throws Exception {
@@ -247,6 +366,12 @@ public final class GeminiClient {
                 throw new GeminiException(action + " requires non-empty text");
             }
             clean.put("text", text);
+        } else if ("open_app".equals(action)) {
+            String app = params.optString("app", params.optString("text", "")).trim();
+            if (app.isEmpty()) {
+                throw new GeminiException("open_app requires an app name");
+            }
+            clean.put("app", app);
         } else if ("tap_xy".equals(action)) {
             int x = params.optInt("x", -1);
             int y = params.optInt("y", -1);
@@ -262,9 +387,9 @@ public final class GeminiClient {
         return out;
     }
 
-    private static String screenContext() {
+    private static String screenContext(Context context) {
         try {
-            JSONObject screen = AgentClient.get("/screen");
+            JSONObject screen = AgentClient.get(context, "/screen");
             if (!screen.optBoolean("ok", false)) {
                 return "";
             }

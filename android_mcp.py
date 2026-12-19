@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.4.0: Zero-dependency Android Screen-Control MCP Server.
+"""Freefall-Mobile v0.4.1: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
 Freefall-Mobile Android app's own loopback agent on http://127.0.0.1:8765, so
@@ -21,16 +21,44 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
+ROOT = Path(__file__).resolve().parent
+ENV_PATH = ROOT / ".env"
+
+
+def read_token_from_env(path: Optional[Path] = None) -> str:
+    """Read SKY_PILOT_TOKEN from .env only (never from os.environ)."""
+    target = path or ENV_PATH
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() == "SKY_PILOT_TOKEN":
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            return value
+    return ""
+
 
 ACTIONS = (
     "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-    "back", "home", "recents", "type_text",
+    "back", "home", "recents", "type_text", "open_app",
 )
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
@@ -66,7 +94,22 @@ _TAP_WORD = r"(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|" 
     r"टैप|टैब|क्लिक|दबाओ)"
 _TAP_XY = re.compile(r"^" + _TAP_WORD + r"\s+(?:at\s+)?(\d{1,5})\s+(\d{1,5})$", re.I)
 _TAP_TEXT = re.compile(r"^" + _TAP_WORD + r"\s+(?:on\s+)?(.+)$", re.I)
-_TYPE_TEXT = re.compile(r"^(?:type|taip|tipe|write|likho|likh|टाइप|लिखो)\s+(.+)$", re.I)
+_TYPE_TEXT = re.compile(
+    r"^(?:start\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)\s+(.+)$", re.I
+)
+_START_DICTATION = re.compile(
+    r"^(?:start\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)$", re.I
+)
+_STOP_DICTATION = re.compile(
+    r"^(?:stop\s+typing|stop\s+dictation|band\s+karo|band\s+kar\s+do|band\s+kar|"
+    r"typing\s+band\s+karo|typing\s+band|टाइपिंग\s+बंद(?:\s+करो)?|बंद\s+करो)$",
+    re.I,
+)
+_OPEN_APP_PREFIX = re.compile(r"^(?:open|launch)\s+(?:(?:the\s+)?app\s+)?(.+)$", re.I)
+_OPEN_APP_SUFFIX = re.compile(
+    r"^(.+?)\s+(?:kholo|khol\s+do|khol|open\s+karo|open\s+kar\s+do|खोलो|खोल\s+दो)$",
+    re.I,
+)
 
 
 def _normalize_phrase(text: str) -> str:
@@ -77,14 +120,40 @@ def _normalize_phrase(text: str) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def _prepare_phrase(raw: str) -> str:
+    if not raw:
+        return ""
+    phrase = raw.strip()
+    phrase = _POLITE.sub("", phrase).strip()
+    phrase = _PLEASE_SUFFIX.sub("", phrase).strip()
+    return _normalize_phrase(phrase)
+
+
+def dictation_start(text: str) -> bool:
+    """True when the phrase starts sticky dictation mode (with or without words)."""
+    phrase = _prepare_phrase(text)
+    if not phrase:
+        return False
+    return bool(re.match(
+        r"^(?:start\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)(?:\s+.+)?$",
+        phrase,
+        re.I,
+    ))
+
+
+def dictation_stop(text: str) -> bool:
+    """True when the phrase ends sticky dictation mode."""
+    phrase = _prepare_phrase(text)
+    if not phrase:
+        return False
+    return bool(_STOP_DICTATION.match(phrase))
+
+
 def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
     """Freefall-style instant command: local grammar, under a millisecond."""
     if not raw:
         return None
-    phrase = raw.strip()
-    phrase = _POLITE.sub("", phrase).strip()
-    phrase = _PLEASE_SUFFIX.sub("", phrase).strip()
-    phrase = _normalize_phrase(phrase)
+    phrase = _prepare_phrase(raw)
     if not phrase:
         return None
     lower = phrase.lower()
@@ -100,6 +169,20 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
         return {"action": "home", "params": {}}
     if _RECENTS.match(lower):
         return {"action": "recents", "params": {}}
+    if _STOP_DICTATION.match(lower):
+        return {"action": "stop_dictation", "params": {}}
+    if _START_DICTATION.match(lower):
+        return {"action": "start_dictation", "params": {}}
+    m = _OPEN_APP_PREFIX.match(phrase)
+    if m:
+        app = strip_quotes(m.group(1).strip())
+        if app:
+            return {"action": "open_app", "params": {"app": app}}
+    m = _OPEN_APP_SUFFIX.match(phrase)
+    if m:
+        app = strip_quotes(m.group(1).strip())
+        if app:
+            return {"action": "open_app", "params": {"app": app}}
     m = _TAP_XY.match(phrase)
     if m:
         return {"action": "tap_xy", "params": {"x": int(m.group(1)), "y": int(m.group(2))}}
@@ -131,10 +214,12 @@ class AgentError(RuntimeError):
 
 
 def http_json(base_url: str, method: str, path: str, body: Optional[Dict[str, Any]] = None,
-              timeout: float = 8.0) -> Dict[str, Any]:
+              timeout: float = 8.0, token: str = "") -> Dict[str, Any]:
     url = base_url.rstrip("/") + path
     data = None
     headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json; charset=utf-8"
@@ -167,21 +252,21 @@ def http_json(base_url: str, method: str, path: str, body: Optional[Dict[str, An
     return out
 
 
-def agent_health(base_url: str) -> Dict[str, Any]:
-    return http_json(base_url, "GET", "/health", timeout=4.0)
+def agent_health(base_url: str, token: str = "") -> Dict[str, Any]:
+    return http_json(base_url, "GET", "/health", timeout=4.0, token=token)
 
 
-def agent_screen(base_url: str) -> Dict[str, Any]:
-    return http_json(base_url, "GET", "/screen", timeout=8.0)
+def agent_screen(base_url: str, token: str = "") -> Dict[str, Any]:
+    return http_json(base_url, "GET", "/screen", timeout=8.0, token=token)
 
 
 def agent_command(base_url: str, action: str, *, dry_run: bool = True, confirm: bool = False,
-                  params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                  params: Optional[Dict[str, Any]] = None, token: str = "") -> Dict[str, Any]:
     body: Dict[str, Any] = {"action": action, "dry_run": bool(dry_run), "confirm": bool(confirm)}
     for k, v in (params or {}).items():
         if k not in ("action", "dry_run", "confirm"):
             body[k] = v
-    return http_json(base_url, "POST", "/command", body)
+    return http_json(base_url, "POST", "/command", body, token=token)
 
 
 def _schema(props: Optional[Dict[str, Any]] = None, required: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -214,8 +299,10 @@ TOOLS: List[Dict[str, Any]] = [
     {"name": "back", "description": "Press Android Back.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
     {"name": "home", "description": "Go to the Android home screen.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
     {"name": "recents", "description": "Open the recent-apps overview.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
-    {"name": "type_text", "description": "Type text into the focused/editable field. Safety gate asks for risky text.",
+    {"name": "type_text", "description": "Type text into the focused/editable field (appends at cursor). Safety gate asks for risky text.",
      "inputSchema": _schema({"text": {"type": "string"}, **_DRY}, ["text"])},
+    {"name": "open_app", "description": "Launch an installed app by name (case-insensitive fuzzy match, e.g. 'open Chrome').",
+     "inputSchema": _schema({"app": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["app"])},
     {"name": "instant_cmd", "description": "Freefall-style instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen').",
      "inputSchema": _schema({"phrase": {"type": "string"}, "dry_run": _DRY["dry_run"], "confirm": _DRY["confirm"]}, ["phrase"])},
     {"name": "decide", "description": "Fast local planner: maps an instant phrase to one phone action, or reports that the request needs a model.",
@@ -223,32 +310,39 @@ TOOLS: List[Dict[str, Any]] = [
 ]
 
 
-def call_tool(base_url: str, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def call_tool(base_url: str, name: str, args: Dict[str, Any], token: str = "") -> Dict[str, Any]:
     dry = bool(args.get("dry_run", True))
     confirm = bool(args.get("confirm", False))
     if name == "phone_health":
-        return agent_health(base_url)
+        return agent_health(base_url, token=token)
     if name == "read_screen":
-        return agent_screen(base_url)
+        return agent_screen(base_url, token=token)
     if name == "tap_text":
         return agent_command(base_url, "tap_text", dry_run=dry, confirm=confirm,
-                             params={"text": str(args.get("text", ""))})
+                             params={"text": str(args.get("text", ""))}, token=token)
     if name == "tap_xy":
         return agent_command(base_url, "tap_xy", dry_run=dry, confirm=confirm,
-                             params={"x": int(args.get("x", 0)), "y": int(args.get("y", 0))})
+                             params={"x": int(args.get("x", 0)), "y": int(args.get("y", 0))},
+                             token=token)
     if name in ("scroll_down", "scroll_up", "back", "home", "recents"):
-        return agent_command(base_url, name, dry_run=dry, confirm=confirm)
+        return agent_command(base_url, name, dry_run=dry, confirm=confirm, token=token)
     if name == "type_text":
         return agent_command(base_url, "type_text", dry_run=dry, confirm=confirm,
-                             params={"text": str(args.get("text", ""))})
+                             params={"text": str(args.get("text", ""))}, token=token)
+    if name == "open_app":
+        app = str(args.get("app", args.get("text", "")))
+        return agent_command(base_url, "open_app", dry_run=dry, confirm=confirm,
+                             params={"app": app}, token=token)
     if name == "instant_cmd":
         phrase = str(args.get("phrase", ""))
         parsed = instant_parse(phrase)
         if parsed is None:
             return {"ok": False, "error": f"not an instant command: {phrase!r}",
                     "hint": "Use a model or decide for natural language."}
+        if parsed["action"] in ("start_dictation", "stop_dictation"):
+            return {"ok": True, **parsed, "tier": "local-planner"}
         return agent_command(base_url, parsed["action"], dry_run=dry, confirm=confirm,
-                             params=parsed["params"])
+                             params=parsed["params"], token=token)
     if name == "decide":
         text = str(args.get("text", ""))
         parsed = instant_parse(text)
@@ -270,7 +364,7 @@ def _write(msg: Dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
-def _handle(base_url: str, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dict[str, Any]]:
     mid = req.get("id")
     method = req.get("method", "")
     params = req.get("params") or {}
@@ -290,7 +384,7 @@ def _handle(base_url: str, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         name = params.get("name", "")
         arguments = params.get("arguments") or {}
         try:
-            out = call_tool(base_url, name, arguments)
+            out = call_tool(base_url, name, arguments, token=token)
         except Exception as exc:  # never crash the MCP loop on a bad argument
             out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         is_error = not bool(out.get("ok", False))
@@ -305,16 +399,19 @@ def _handle(base_url: str, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.2 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.4.1 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
+    parser.add_argument("--token", default=None,
+                        help="bearer token (default: SKY_PILOT_TOKEN from .env)")
     parser.add_argument("--health", action="store_true", help="print agent health and exit")
     parser.add_argument("--version", action="store_true", help="print version and exit")
     args = parser.parse_args(argv)
     if args.version:
         print(f"freefall-mobile {VERSION}")
         return 0
+    token = args.token if args.token is not None else read_token_from_env()
     if args.health:
-        out = agent_health(args.url)
+        out = agent_health(args.url, token=token)
         print(json.dumps(out, indent=2))
         return 0 if out.get("ok") else 1
 
@@ -328,7 +425,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         if not isinstance(req, dict):
             continue
-        resp = _handle(args.url, req)
+        resp = _handle(args.url, req, token=token)
         if resp is not None:
             _write(resp)
     return 0

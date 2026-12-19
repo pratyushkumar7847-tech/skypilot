@@ -1,6 +1,8 @@
 package com.freefall.mobile;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -25,7 +27,7 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 /**
- * SkyPilot-Mobile v0.4.0 setup screen.
+ * SkyPilot-Mobile v0.4.1 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
@@ -42,11 +44,18 @@ public class MainActivity extends Activity {
     private EditText pinInput;
     private CheckBox pinLockToggle;
     private TextView vaultStatus;
+    private TextView testStatus;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(buildUi());
+        new Thread(() -> {
+            try {
+                SecureVault.getOrCreateLocalToken(getApplicationContext());
+            } catch (Exception ignored) {
+            }
+        }, "skypilot-token-init").start();
     }
 
     @Override
@@ -76,7 +85,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v0.4.0 \u2022 on-device screen agent + morphing jelly orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v0.4.1 \u2022 on-device screen agent + morphing jelly orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -191,7 +200,7 @@ public class MainActivity extends Activity {
         foot.setPadding(0, dp(14), 0, 0);
         root.addView(foot);
 
-        // ---- Appended v0.4.0 block (existing sections above are untouched) ----
+        // ---- Appended v0.4.1 block (existing sections above are untouched) ----
         addSectionLabel(root, "5. API Keys & Continuous Mic");
 
         CheckBox continuousMic = new CheckBox(this);
@@ -233,6 +242,24 @@ public class MainActivity extends Activity {
 
         addButton(root, "Save encrypted API keys", v -> saveVault());
         addButton(root, "Clear Keys", v -> clearVault());
+        addButton(root, "Test Gemini Key", v -> testGeminiKeys());
+
+        testStatus = new TextView(this);
+        testStatus.setTextSize(13);
+        testStatus.setTextColor(0xFF334155);
+        testStatus.setPadding(dp(2), 0, dp(2), dp(8));
+        testStatus.setText("Gemini test: not run");
+        root.addView(testStatus);
+
+        addButton(root, "Copy Local Token", v -> copyLocalToken());
+        TextView tokenHint = new TextView(this);
+        tokenHint.setText("Paste the copied token into ~/freefall-mobile/.env as SKY_PILOT_TOKEN=... "
+                + "so brain_bridge.py and android_mcp.py can authenticate to /screen, /command and /voice. "
+                + "/health stays open for status.");
+        tokenHint.setTextSize(13);
+        tokenHint.setTextColor(0xFF64748B);
+        tokenHint.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(tokenHint);
 
         return scroll;
     }
@@ -286,24 +313,107 @@ public class MainActivity extends Activity {
                 }
                 SecureVault.disablePin(this);
             }
-            boolean saved = false;
-            if (!key1.isEmpty()) {
-                SecureVault.saveKey(this, SecureVault.KEY_1, key1);
-                saved = true;
-            }
-            if (!key2.isEmpty()) {
-                SecureVault.saveKey(this, SecureVault.KEY_2, key2);
-                saved = true;
-            }
-            key1Input.setText("");
-            key2Input.setText("");
-            pinInput.setText("");
-            pinLockToggle.setChecked(SecureVault.isPinEnabled(this));
-            refreshVaultStatus();
-            toast(saved ? "API keys encrypted and saved" : "Vault settings updated");
         } catch (Exception e) {
             refreshVaultStatus();
-            toast("Vault error: " + e.getClass().getSimpleName());
+            toast("Vault error: " + sanitizeVaultError(e, key1, key2, pin));
+            return;
+        }
+
+        boolean saved1 = false;
+        boolean saved2 = false;
+        String err1 = null;
+        String err2 = null;
+        if (!key1.isEmpty()) {
+            try {
+                SecureVault.saveKey(this, SecureVault.KEY_1, key1);
+                saved1 = true;
+            } catch (Exception e) {
+                err1 = sanitizeVaultError(e, key1, key2, pin);
+            }
+        }
+        if (!key2.isEmpty()) {
+            try {
+                SecureVault.saveKey(this, SecureVault.KEY_2, key2);
+                saved2 = true;
+            } catch (Exception e) {
+                err2 = sanitizeVaultError(e, key1, key2, pin);
+            }
+        }
+        if (saved1) {
+            key1Input.setText("");
+        }
+        if (saved2) {
+            key2Input.setText("");
+        }
+        if (saved1 || saved2) {
+            pinInput.setText("");
+        }
+        pinLockToggle.setChecked(SecureVault.isPinEnabled(this));
+        refreshVaultStatus();
+        if (saved1) {
+            toast("Key 1 saved");
+        }
+        if (saved2) {
+            toast("Key 2 saved");
+        }
+        if (err1 != null) {
+            toast("Key 1 error: " + err1);
+        }
+        if (err2 != null) {
+            toast("Key 2 error: " + err2);
+        }
+        if (!saved1 && !saved2 && err1 == null && err2 == null) {
+            toast("Vault settings updated");
+        }
+    }
+
+    private String sanitizeVaultError(Exception e, String... secrets) {
+        String message = e == null ? "" : e.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            message = e == null ? "unknown error" : e.getClass().getSimpleName();
+        }
+        for (String secret : secrets) {
+            if (secret != null && !secret.isEmpty()) {
+                message = message.replace(secret, "***");
+            }
+        }
+        message = message.replaceAll("AIza[0-9A-Za-z_-]{10,}", "***");
+        return message;
+    }
+
+    private void testGeminiKeys() {
+        if (testStatus != null) {
+            testStatus.setText("Gemini test: testing key...");
+        }
+        new Thread(() -> {
+            String result;
+            try {
+                result = GeminiClient.testKey(MainActivity.this);
+            } catch (Exception e) {
+                result = "Gemini test failed: " + sanitizeVaultError(e);
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                if (testStatus != null) {
+                    testStatus.setText("Gemini test: " + finalResult);
+                }
+                toast(finalResult);
+            });
+        }, "skypilot-gemini-test").start();
+    }
+
+    private void copyLocalToken() {
+        try {
+            String token = SecureVault.getOrCreateLocalToken(this);
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard == null) {
+                toast("Clipboard unavailable");
+                return;
+            }
+            clipboard.setPrimaryClip(ClipData.newPlainText("SKY_PILOT_TOKEN", token));
+            toast("Local token copied - paste as SKY_PILOT_TOKEN in .env");
+        } catch (Exception e) {
+            toast("Could not copy local token: " + e.getClass().getSimpleName());
         }
     }
 
@@ -502,7 +612,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String text;
             try {
-                JSONObject health = AgentClient.get("/health");
+                JSONObject health = AgentClient.get(MainActivity.this, "/health");
                 boolean ok = health.optBoolean("ok", false);
                 text = ok
                         ? "\u2713 Agent online on " + AgentClient.HOST + ":" + AgentClient.PORT

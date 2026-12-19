@@ -1,5 +1,7 @@
 package com.freefall.mobile;
 
+import android.content.Context;
+
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -20,19 +22,34 @@ public final class AgentClient {
     }
 
     public static JSONObject get(String path) throws Exception {
-        return request("GET", path, null);
+        return request(null, "GET", path, null);
+    }
+
+    public static JSONObject get(Context context, String path) throws Exception {
+        return request(context, "GET", path, null);
     }
 
     public static JSONObject post(String path, JSONObject body) throws Exception {
-        return request("POST", path, body == null ? new JSONObject() : body);
+        return request(null, "POST", path, body == null ? new JSONObject() : body);
     }
 
-    private static JSONObject request(String method, String path, JSONObject body) throws Exception {
+    public static JSONObject post(Context context, String path, JSONObject body) throws Exception {
+        return request(context, "POST", path, body == null ? new JSONObject() : body);
+    }
+
+    private static JSONObject request(Context context, String method, String path, JSONObject body)
+            throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(BASE + path).openConnection();
         conn.setConnectTimeout(1500);
         conn.setReadTimeout(8000);
         conn.setRequestMethod(method);
         conn.setRequestProperty("Accept", "application/json");
+        if (context != null) {
+            String token = SecureVault.getOrCreateLocalToken(context);
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+            }
+        }
         if (body != null) {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");

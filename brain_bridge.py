@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.4.0 Termux brain bridge.
+"""Freefall-Mobile v0.4.1 Termux brain bridge.
 
 Turns a spoken or typed request into a phone action using:
 
@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-2.5-flash"
@@ -84,6 +84,7 @@ Actions and params:
 - home         {}
 - recents      {}
 - type_text    {"text": "<exact text to type>"}
+- open_app     {"app": "<installed app name>"}
 
 Rules:
 - Choose exactly one action per request.
@@ -143,6 +144,7 @@ class Config:
         # Keys come ONLY from the .env mapping; never from os.environ.
         self.gemini_key_1 = values.get("GEMINI_API_KEY_1", "").strip()
         self.gemini_key_2 = values.get("GEMINI_API_KEY_2", "").strip()
+        self.sky_pilot_token = values.get("SKY_PILOT_TOKEN", "").strip()
         self.model = (values.get("GEMINI_MODEL", "").strip() or DEFAULT_MODEL)
         raw_primary = values.get("PRIMARY_MCP_CMD", "").strip()
         if not raw_primary:
@@ -168,20 +170,25 @@ class Config:
 
 
 class Phone:
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, token: str = "") -> None:
         self.base_url = base_url.rstrip("/")
+        self.token = token
 
     def health(self) -> Dict[str, Any]:
-        return android_mcp.http_json(self.base_url, "GET", "/health", timeout=4.0)
+        return android_mcp.http_json(self.base_url, "GET", "/health", timeout=4.0,
+                                     token=self.token)
 
     def screen(self) -> Dict[str, Any]:
-        return android_mcp.http_json(self.base_url, "GET", "/screen", timeout=8.0)
+        return android_mcp.http_json(self.base_url, "GET", "/screen", timeout=8.0,
+                                     token=self.token)
 
     def command(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        return android_mcp.http_json(self.base_url, "POST", "/command", body, timeout=10.0)
+        return android_mcp.http_json(self.base_url, "POST", "/command", body, timeout=10.0,
+                                     token=self.token)
 
     def voice_poll(self, since: int) -> Dict[str, Any]:
-        return android_mcp.http_json(self.base_url, "GET", f"/voice?since={int(since)}", timeout=4.0)
+        return android_mcp.http_json(self.base_url, "GET", f"/voice?since={int(since)}",
+                                     timeout=4.0, token=self.token)
 
 
 # ------------------------------------------------------------------ safety
@@ -212,6 +219,8 @@ def ask_line(prompt: str) -> str:
 def clean_params(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
     if action in ("tap_text", "type_text"):
         return {"text": str(params.get("text", ""))}
+    if action == "open_app":
+        return {"app": str(params.get("app", params.get("text", "")))}
     if action == "tap_xy":
         x = params.get("x")
         y = params.get("y")
@@ -230,6 +239,8 @@ def execute(
     input_fn: Callable[[str], str] = ask_line,
 ) -> Dict[str, Any]:
     action = str(decision.get("action", "")).strip()
+    if action in ("start_dictation", "stop_dictation"):
+        return {"ok": True, "action": action, "mode": "dictation"}
     if action not in ACTIONS:
         return {"ok": False, "error": f"unsupported action: {action!r}"}
     raw_params = decision.get("params")
@@ -241,6 +252,8 @@ def execute(
         return {"ok": False, "error": f"bad {action} params: {exc}"}
     if action in ("tap_text", "type_text") and not params.get("text", "").strip():
         return {"ok": False, "error": f"{action} requires non-empty text"}
+    if action == "open_app" and not params.get("app", "").strip():
+        return {"ok": False, "error": "open_app requires a non-empty app name"}
     if action == "tap_xy" and (params["x"] < 0 or params["y"] < 0):
         return {"ok": False, "error": "tap_xy coordinates must be non-negative"}
 
@@ -787,7 +800,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     values = read_env_file()
     cfg = Config(values, url_override=args.url)
-    phone = Phone(cfg.device_url)
+    phone = Phone(cfg.device_url, cfg.sky_pilot_token)
 
     if args.health:
         out = phone.health()

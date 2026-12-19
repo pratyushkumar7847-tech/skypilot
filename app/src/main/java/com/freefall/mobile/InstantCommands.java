@@ -13,7 +13,9 @@ import java.util.regex.Pattern;
  * network call.
  *
  * Supported: read screen, scroll down/up, back, home, recents,
- * tap/click &lt;text&gt;, tap/click &lt;x&gt; &lt;y&gt;, type &lt;text&gt;.
+ * open/launch &lt;app&gt;, &lt;app&gt; kholo, &lt;app&gt; open karo,
+ * start/stop dictation, tap/click &lt;text&gt;, tap/click &lt;x&gt; &lt;y&gt;,
+ * type &lt;text&gt;.
  */
 public final class InstantCommands {
     private static final Pattern POLITE = Pattern.compile(
@@ -52,7 +54,24 @@ public final class InstantCommands {
                     + "टैप|टैब|क्लिक|दबाओ)\\s+(?:on\\s+)?(.+)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern TYPE_TEXT = Pattern.compile(
-            "^(?:type|taip|tipe|write|likho|likh|टाइप|लिखो)\\s+(.+)$",
+            "^(?:start\\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern START_DICTATION = Pattern.compile(
+            "^(?:start\\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DICTATION_START_ANY = Pattern.compile(
+            "^(?:start\\s+typing|type|taip|tipe|write|likho|likh|टाइप|लिखो)(?:\\s+.+)?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern STOP_DICTATION = Pattern.compile(
+            "^(?:stop\\s+typing|stop\\s+dictation|band\\s+karo|band\\s+kar\\s+do|band\\s+kar|"
+                    + "typing\\s+band\\s+karo|typing\\s+band|टाइपिंग\\s+बंद(?:\\s+करो)?|बंद\\s+करो)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern OPEN_APP_PREFIX = Pattern.compile(
+            "^(?:open|launch)\\s+(?:(?:the\\s+)?app\\s+)?(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern OPEN_APP_SUFFIX = Pattern.compile(
+            "^(.+?)\\s+(?:kholo|khol\\s+do|khol|open\\s+karo|open\\s+kar\\s+do|"
+                    + "खोलो|खोल\\s+दो)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private InstantCommands() {
@@ -66,17 +85,7 @@ public final class InstantCommands {
         if (raw == null) {
             return null;
         }
-        String phrase = raw.trim();
-        if (phrase.isEmpty()) {
-            return null;
-        }
-        // "tap Send" / "type hello there" keep their original casing.
-        Matcher polite = POLITE.matcher(phrase);
-        if (polite.find()) {
-            phrase = phrase.substring(polite.end()).trim();
-        }
-        phrase = PLEASE_SUFFIX.matcher(phrase).replaceFirst("").trim();
-        phrase = normalize(phrase);
+        String phrase = prepare(raw);
         if (phrase.isEmpty()) {
             return null;
         }
@@ -100,6 +109,30 @@ public final class InstantCommands {
             }
             if (RECENTS.matcher(lower).matches()) {
                 return cmd("recents", new JSONObject());
+            }
+            if (STOP_DICTATION.matcher(lower).matches()) {
+                return cmd("stop_dictation", new JSONObject());
+            }
+            if (START_DICTATION.matcher(lower).matches()) {
+                return cmd("start_dictation", new JSONObject());
+            }
+            Matcher openPrefix = OPEN_APP_PREFIX.matcher(phrase);
+            if (openPrefix.matches()) {
+                String app = stripQuotes(openPrefix.group(1).trim());
+                if (!app.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("app", app);
+                    return cmd("open_app", p);
+                }
+            }
+            Matcher openSuffix = OPEN_APP_SUFFIX.matcher(phrase);
+            if (openSuffix.matches()) {
+                String app = stripQuotes(openSuffix.group(1).trim());
+                if (!app.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("app", app);
+                    return cmd("open_app", p);
+                }
             }
             Matcher xy = TAP_XY.matcher(phrase);
             if (xy.matches()) {
@@ -132,6 +165,39 @@ public final class InstantCommands {
             return null;
         }
         return null;
+    }
+
+    public static boolean isDictationStart(String raw) {
+        String phrase = prepare(raw);
+        if (phrase.isEmpty()) {
+            return false;
+        }
+        return DICTATION_START_ANY.matcher(phrase).matches();
+    }
+
+    public static boolean isDictationStop(String raw) {
+        String phrase = prepare(raw);
+        if (phrase.isEmpty()) {
+            return false;
+        }
+        return STOP_DICTATION.matcher(phrase).matches();
+    }
+
+    private static String prepare(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String phrase = raw.trim();
+        if (phrase.isEmpty()) {
+            return "";
+        }
+        // "tap Send" / "type hello there" keep their original casing.
+        Matcher polite = POLITE.matcher(phrase);
+        if (polite.find()) {
+            phrase = phrase.substring(polite.end()).trim();
+        }
+        phrase = PLEASE_SUFFIX.matcher(phrase).replaceFirst("").trim();
+        return normalize(phrase);
     }
 
     /**

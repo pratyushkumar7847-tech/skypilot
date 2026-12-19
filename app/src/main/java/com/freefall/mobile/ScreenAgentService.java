@@ -2,6 +2,12 @@ package com.freefall.mobile;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Bundle;
@@ -27,10 +33,12 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -63,7 +71,7 @@ public class ScreenAgentService extends AccessibilityService {
     private static final int MAX_BODY_BYTES = 65536;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
             "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-            "back", "home", "recents", "type_text"));
+            "back", "home", "recents", "type_text", "open_app"));
 
     private static volatile ScreenAgentService instance;
 
@@ -87,6 +95,10 @@ public class ScreenAgentService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        try {
+            SecureVault.getOrCreateLocalToken(this);
+        } catch (Exception ignored) {
+        }
         startServer();
         Log.i(TAG, "accessibility service connected");
     }
@@ -174,16 +186,20 @@ public class ScreenAgentService extends AccessibilityService {
                 return;
             }
             int contentLength = 0;
+            String authHeader = null;
             String line;
             while ((line = readLine(in)) != null && !line.isEmpty()) {
                 int colon = line.indexOf(':');
                 if (colon > 0) {
                     String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                    String value = line.substring(colon + 1).trim();
                     if ("content-length".equals(name)) {
                         try {
-                            contentLength = Integer.parseInt(line.substring(colon + 1).trim());
+                            contentLength = Integer.parseInt(value);
                         } catch (NumberFormatException ignored) {
                         }
+                    } else if ("authorization".equals(name)) {
+                        authHeader = value;
                     }
                 }
             }
@@ -220,7 +236,11 @@ public class ScreenAgentService extends AccessibilityService {
             JSONObject response;
             int status = 200;
             try {
-                if ("GET".equals(method)) {
+                if (isProtectedPath(path) && !isAuthorized(authHeader)) {
+                    status = 401;
+                    response = err("unauthorized: missing or invalid bearer token");
+                    response.put("http_status", 401);
+                } else if ("GET".equals(method)) {
                     if ("/health".equals(path)) {
                         response = healthJson();
                     } else if ("/screen".equals(path)) {
@@ -261,6 +281,35 @@ public class ScreenAgentService extends AccessibilityService {
         }
     }
 
+    private static boolean isProtectedPath(String path) {
+        return "/screen".equals(path) || "/command".equals(path) || "/voice".equals(path);
+    }
+
+    private boolean isAuthorized(String authHeader) {
+        if (authHeader == null) {
+            return false;
+        }
+        String header = authHeader.trim();
+        if (header.length() < 7 || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return false;
+        }
+        String supplied = header.substring(7).trim();
+        if (supplied.isEmpty()) {
+            return false;
+        }
+        try {
+            String expected = SecureVault.getOrCreateLocalToken(this);
+            if (expected == null || expected.isEmpty()) {
+                return false;
+            }
+            return MessageDigest.isEqual(
+                    expected.getBytes(StandardCharsets.UTF_8),
+                    supplied.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static String readLine(InputStream in) throws Exception {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int b;
@@ -287,6 +336,7 @@ public class ScreenAgentService extends AccessibilityService {
         switch (status) {
             case 200: reason = "OK"; break;
             case 400: reason = "Bad Request"; break;
+            case 401: reason = "Unauthorized"; break;
             case 404: reason = "Not Found"; break;
             case 405: reason = "Method Not Allowed"; break;
             case 413: reason = "Payload Too Large"; break;
@@ -305,7 +355,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.4.0");
+        o.put("version", "0.4.1");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
@@ -316,7 +366,7 @@ public class ScreenAgentService extends AccessibilityService {
         JSONObject o = healthJson();
         JSONArray actions = new JSONArray();
         for (String a : new String[]{"read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-                "back", "home", "recents", "type_text"}) {
+                "back", "home", "recents", "type_text", "open_app"}) {
             actions.put(a);
         }
         o.put("actions", actions);
@@ -332,6 +382,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject dispatchCommand(JSONObject req) throws Exception {
         String action = req.optString("action", "").trim();
         String text = req.optString("text", req.optString("label", ""));
+        String appName = req.optString("app", text);
         boolean dryRun = req.has("dry_run") ? req.optBoolean("dry_run", false) : Prefs.isDryRun(this);
         boolean confirm = req.optBoolean("confirm", false);
 
@@ -428,6 +479,10 @@ public class ScreenAgentService extends AccessibilityService {
                 out = doTypeText(text);
                 break;
             }
+            case "open_app": {
+                out = doOpenApp(appName);
+                break;
+            }
             default:
                 return err("unknown action: " + action);
         }
@@ -445,6 +500,8 @@ public class ScreenAgentService extends AccessibilityService {
                 return "tap at (" + req.optInt("x") + ", " + req.optInt("y") + ")";
             case "type_text":
                 return "type \"" + SafetyGate.shortText(req.optString("text", "")) + "\"";
+            case "open_app":
+                return "open app \"" + req.optString("app", req.optString("text", "")) + "\"";
             case "read_screen":
                 return "read visible screen elements";
             case "scroll_down":
@@ -462,8 +519,16 @@ public class ScreenAgentService extends AccessibilityService {
         }
         JSONObject parsed = InstantCommands.parse(text);
         if (parsed != null) {
+            String parsedAction = parsed.getString("action");
+            if ("start_dictation".equals(parsedAction) || "stop_dictation".equals(parsedAction)) {
+                JSONObject o = ok(parsedAction);
+                o.put("dictation", "start_dictation".equals(parsedAction));
+                o.put("transcript", text);
+                o.put("instant", true);
+                return o;
+            }
             JSONObject cmd = new JSONObject();
-            cmd.put("action", parsed.getString("action"));
+            cmd.put("action", parsedAction);
             JSONObject p = parsed.getJSONObject("params");
             Iterator<String> keys = p.keys();
             while (keys.hasNext()) {
@@ -757,18 +822,211 @@ public class ScreenAgentService extends AccessibilityService {
                 return err("no focused or editable text field found");
             }
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+
+            String existing = safe(node.getText());
+            int len = existing.length();
+            int selStart = node.getTextSelectionStart();
+            int selEnd = node.getTextSelectionEnd();
+            if (selStart < 0 || selStart > len) {
+                selStart = len;
+            }
+            if (selEnd < 0 || selEnd > len) {
+                selEnd = selStart;
+            }
+            if (selEnd < selStart) {
+                int tmp = selStart;
+                selStart = selEnd;
+                selEnd = tmp;
+            }
+            String before = existing.substring(0, selStart);
+            String after = existing.substring(selEnd);
+            String insertion = text;
+            if (needsAutoSpace(before, insertion)) {
+                insertion = " " + insertion;
+            }
+            String newText = before + insertion + after;
+            int cursor = (before + insertion).length();
+
             Bundle args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText);
+            args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor);
+            args.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor);
             boolean done = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            if (!done) {
+                // Fallback: keep the original selection, copy the inserted text
+                // (with auto-space) and paste it into the focused field.
+                try {
+                    Bundle selArgs = new Bundle();
+                    selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, selStart);
+                    selArgs.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, selEnd);
+                    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs);
+                } catch (Exception ignored) {
+                }
+                ClipboardManager clipboard =
+                        (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    try {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("SkyPilot", insertion));
+                        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                        done = node.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                    } catch (Exception e) {
+                        Log.w(TAG, "clipboard paste fallback failed", e);
+                        done = false;
+                    }
+                }
+                JSONObject out = ok("type_text");
+                out.put("method", "CLIPBOARD_PASTE");
+                out.put("appended", true);
+                out.put("chars", text.length());
+                out.put("cursor", cursor);
+                if (!done) {
+                    out.put("ok", false);
+                    out.put("error", "ACTION_SET_TEXT and clipboard paste both failed");
+                }
+                return out;
+            }
             JSONObject out = ok("type_text");
             out.put("method", "ACTION_SET_TEXT");
+            out.put("appended", true);
             out.put("chars", text.length());
-            if (!done) {
-                out.put("ok", false);
-                out.put("error", "text field rejected ACTION_SET_TEXT");
-            }
+            out.put("cursor", cursor);
             return out;
         }, errorNow("type_text", "main thread timeout"));
+    }
+
+    private static boolean needsAutoSpace(String before, String text) {
+        if (before == null || before.isEmpty() || text == null || text.isEmpty()) {
+            return false;
+        }
+        if (Character.isWhitespace(before.charAt(before.length() - 1))) {
+            return false;
+        }
+        if (Character.isWhitespace(text.charAt(0))) {
+            return false;
+        }
+        char first = text.charAt(0);
+        return ",.!?;:)]}".indexOf(first) < 0;
+    }
+
+    private JSONObject doOpenApp(String appName) throws Exception {
+        String query = appName == null ? "" : appName.trim();
+        if (query.isEmpty()) {
+            return err("open_app requires an app name");
+        }
+        PackageManager pm = getPackageManager();
+        Intent launcherIntent = new Intent(Intent.ACTION_MAIN, null);
+        launcherIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> activities;
+        try {
+            activities = pm.queryIntentActivities(launcherIntent, 0);
+        } catch (Exception e) {
+            return err("could not list installed apps: " + e.getMessage());
+        }
+        String needle = normalizeAppName(query);
+        ResolveInfo best = null;
+        String bestLabel = "";
+        String bestPkg = "";
+        int bestScore = -1;
+        for (ResolveInfo ri : activities) {
+            if (ri == null || ri.activityInfo == null) {
+                continue;
+            }
+            String label = "";
+            try {
+                CharSequence cs = ri.loadLabel(pm);
+                label = cs == null ? "" : cs.toString().trim();
+            } catch (Exception ignored) {
+            }
+            String pkg = ri.activityInfo.packageName == null ? "" : ri.activityInfo.packageName;
+            String cls = ri.activityInfo.name == null ? "" : ri.activityInfo.name;
+            int score = appMatchScore(needle, label, pkg, cls);
+            if (score > bestScore) {
+                bestScore = score;
+                best = ri;
+                bestLabel = label.isEmpty() ? pkg : label;
+                bestPkg = pkg;
+            }
+        }
+        if (best == null || bestScore <= 0) {
+            return err("app not found: \"" + query + "\"");
+        }
+        Intent launch = pm.getLaunchIntentForPackage(bestPkg);
+        if (launch == null) {
+            launch = new Intent(Intent.ACTION_MAIN);
+            launch.addCategory(Intent.CATEGORY_LAUNCHER);
+            launch.setComponent(new ComponentName(bestPkg, best.activityInfo.name));
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        try {
+            startActivity(launch);
+        } catch (Exception e) {
+            return err("could not launch " + bestLabel + ": " + e.getMessage());
+        }
+        JSONObject out = ok("open_app");
+        out.put("app", bestLabel);
+        out.put("package", bestPkg);
+        out.put("method", "Intent");
+        return out;
+    }
+
+    private static String normalizeAppName(String value) {
+        String lower = value == null ? "" : value.toLowerCase(Locale.ROOT);
+        return lower.replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+    }
+
+    private static int appMatchScore(String needle, String label, String pkg, String cls) {
+        if (needle.isEmpty()) {
+            return -1;
+        }
+        String l = normalizeAppName(label);
+        String p = normalizeAppName(pkg);
+        String c = normalizeAppName(cls);
+        String lCompact = l.replace(" ", "");
+        String nCompact = needle.replace(" ", "");
+        if (l.equals(needle)) {
+            return 1000;
+        }
+        if (p.equals(needle)) {
+            return 950;
+        }
+        if (l.startsWith(needle)) {
+            return 900;
+        }
+        if (!nCompact.isEmpty() && lCompact.equals(nCompact)) {
+            return 880;
+        }
+        if (p.startsWith(needle)) {
+            return 850;
+        }
+        if (l.contains(needle)) {
+            return 800;
+        }
+        if (!nCompact.isEmpty() && lCompact.contains(nCompact)) {
+            return 780;
+        }
+        if (p.contains(needle) || c.contains(needle)) {
+            return 700;
+        }
+        String[] tokens = needle.split("\\s+");
+        if (tokens.length > 0) {
+            boolean all = true;
+            for (String token : tokens) {
+                if (token.isEmpty()) {
+                    continue;
+                }
+                if (!l.contains(token) && !p.contains(token) && !c.contains(token)) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) {
+                return 650;
+            }
+        }
+        if (!l.isEmpty() && needle.contains(l)) {
+            return 600;
+        }
+        return -1;
     }
 
     private AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo root) {

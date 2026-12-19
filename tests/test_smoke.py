@@ -58,6 +58,81 @@ class InstantCommandSmokeTest(unittest.TestCase):
                 self.assertEqual(got["action"], action)
                 self.assertEqual(got["params"], params)
 
+    def test_open_app_instant_commands(self):
+        cases = [
+            ("open Chrome", "Chrome"),
+            ("launch Settings", "Settings"),
+            ("Open the app Maps", "Maps"),
+            ("YouTube kholo", "YouTube"),
+            ("Spotify open karo", "Spotify"),
+            ("Settings khol do", "Settings"),
+            ("पेमेंट खोलो", "पेमेंट"),
+        ]
+        for phrase, app in cases:
+            with self.subTest(phrase=phrase):
+                got = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(got, f"did not parse: {phrase!r}")
+                self.assertEqual(got["action"], "open_app")
+                self.assertEqual(got["params"], {"app": app})
+        # Existing special case must still win over open_app.
+        self.assertEqual(android_mcp.instant_parse("open recents")["action"], "recents")
+
+    def test_dictation_start_stop_and_append_parsing(self):
+        for phrase in ("type", "start typing", "likho", "taip", "टाइप"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(android_mcp.dictation_start(phrase))
+                parsed = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed["action"], "start_dictation")
+                self.assertEqual(parsed["params"], {})
+        # Words after the trigger still type immediately and enter sticky mode.
+        cases = [
+            ("type hello world", "hello world"),
+            ("start typing hi there", "hi there"),
+            ("likho नमस्ते दोस्त", "नमस्ते दोस्त"),
+        ]
+        for phrase, text in cases:
+            with self.subTest(phrase=phrase):
+                self.assertTrue(android_mcp.dictation_start(phrase))
+                parsed = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed["action"], "type_text")
+                self.assertEqual(parsed["params"], {"text": text})
+        # Subsequent raw dictation must not be mistaken for an instant command
+        # unless it is the explicit stop phrase.
+        self.assertIsNone(android_mcp.instant_parse("meeting moved to five"))
+        for phrase in ("stop typing", "band karo", "typing band karo", "बंद करो"):
+            with self.subTest(phrase=phrase):
+                self.assertTrue(android_mcp.dictation_stop(phrase))
+                self.assertFalse(android_mcp.dictation_start(phrase))
+                parsed = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed["action"], "stop_dictation")
+                self.assertEqual(parsed["params"], {})
+        self.assertFalse(android_mcp.dictation_start("scroll down"))
+        self.assertFalse(android_mcp.dictation_stop("hello"))
+
+    def test_brain_bridge_open_app_and_dictation_execute(self):
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        out = brain_bridge.execute(phone, {"action": "open_app", "params": {"app": "Chrome"}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "open_app")
+        self.assertEqual(phone.calls[-1]["app"], "Chrome")
+
+        before = len(phone.calls)
+        out = brain_bridge.execute(phone, {"action": "start_dictation", "params": {}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["mode"], "dictation")
+        self.assertEqual(len(phone.calls), before)
+
     def test_risky_hinglish_tap_still_gated(self):
         got = android_mcp.instant_parse("tab pay")
         self.assertIsNotNone(got)

@@ -1,4 +1,4 @@
-# SkyPilot v0.4.0
+# SkyPilot v0.4.1
 
 A plain-Java Android screen-control agent with a floating microphone bubble and a
 Termux "brain bridge" — **no Wi-Fi, no ADB, no Wireless Debugging and no root
@@ -8,9 +8,15 @@ own loopback interface (`127.0.0.1`).
 Built as a lean follow-up to [Freefall](https://github.com/walidboulanouar/freefall)
 and the v0.1 ADB-only MCP server.
 
+**v0.4.1 additions:** sticky dictation mode + append-at-cursor typing with clipboard fallback,
+muted continuous-mic restart beep, 3s/2.5s/1.5s silence window, notification **STOP MIC**
+action, instant `open <app>` / `launch <app>` / `<app> kholo` / `<app> open karo` launcher,
+**Test Gemini Key** and **Copy Local Token** buttons, and bearer-token auth on local
+`/screen`, `/command` and `/voice` endpoints (`/health` stays open).
+
 ---
 
-## What is in v0.4.0
+## What is in v0.4.1
 
 | Piece | File | Purpose |
 | --- | --- | --- |
@@ -24,13 +30,13 @@ and the v0.1 ADB-only MCP server.
 | Setup screen | `app/src/main/java/com/freefall/mobile/MainActivity.java` | Permission buttons, bubble start/stop, dry-run switch, agent health check, and appended API Keys & Continuous Mic section. |
 | MCP server | `android_mcp.py` | Zero-dependency MCP stdio server exposing the phone actions (HTTP transport, replaces the v0.1 ADB server). |
 | Termux brain bridge | `brain_bridge.py` | Instant commands + 3-tier failover (primary MCP -> `GEMINI_API_KEY_1` -> `GEMINI_API_KEY_2` on 429/quota). |
-| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.4.0` Release. |
+| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.4.1` Release. |
 
 ## Quick start
 
 ### 1. Install the APK
 
-Download `freefall-mobile-v0.4.0-debug.apk` from the repository's
+Download `freefall-mobile-v0.4.1-debug.apk` from the repository's
 **Releases** page (or from the **Actions** run artifacts). Open it on the phone
 and allow "Install unknown apps" for your browser/file manager.
 
@@ -109,11 +115,11 @@ Binds only to `127.0.0.1:8765`.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | `{"ok":true,"version":"0.4.0","accessibility":true,"dry_run":false}` |
-| `GET` | `/screen` | Same as `read_screen`: visible labels, bounds, centers, clickable/editable flags. |
-| `GET` | `/voice?since=<ts>` | Poll the last queued non-instant voice transcript. |
-| `POST` | `/command` | Run an action (JSON body). |
-| `POST` | `/voice` | Submit recognized speech; instant commands run immediately, others queue. |
+| `GET` | `/health` | Open status check: `{"ok":true,"version":"0.4.1","accessibility":true,"dry_run":false}` |
+| `GET` | `/screen` | Bearer token required. Same as `read_screen`: visible labels, bounds, centers, clickable/editable flags. |
+| `GET` | `/voice?since=<ts>` | Bearer token required. Poll the last queued non-instant voice transcript. |
+| `POST` | `/command` | Bearer token required. Run an action (JSON body). |
+| `POST` | `/voice` | Bearer token required. Submit recognized speech; instant commands run immediately, others queue. |
 
 ### Actions
 
@@ -194,7 +200,7 @@ Instant commands never touch any tier or key — they parse locally.
 
 ### Secrets
 
-- Keys are read **only** from `~/freefall-mobile/.env` (gitignored).
+- Keys and `SKY_PILOT_TOKEN` are read **only** from `~/freefall-mobile/.env` (gitignored).
 - Keys are never read from process environment variables, never printed, never
   logged, and never written to git.
 - The bridge tightens `.env` permissions to `600` if they are looser.
@@ -204,6 +210,7 @@ Instant commands never touch any tier or key — they parse locally.
 GEMINI_API_KEY_1=...
 GEMINI_API_KEY_2=...
 GEMINI_MODEL=gemini-2.5-flash
+SKY_PILOT_TOKEN=...   # tap "Copy Local Token" in the app's Section 5
 PRIMARY_MCP_TOOL=decide
 # PRIMARY_MCP_CMD=python3 /path/to/primary_mcp_server.py
 # FREEFALL_DEVICE_URL=http://127.0.0.1:8765
@@ -223,7 +230,7 @@ and runs whatever non-instant phrases were spoken.
 
 ## MCP server (`android_mcp.py`)
 
-Zero-dependency MCP stdio server (v0.4.0, HTTP transport to the app):
+Zero-dependency MCP stdio server (v0.4.1, HTTP transport to the app):
 
 ```bash
 python3 ~/freefall-mobile/android_mcp.py            # MCP stdio server
@@ -255,8 +262,8 @@ so builds are small and fast.
 
 1. Python syntax + instant-command/safety smoke test.
 2. Debug APK build on `ubuntu-latest` with JDK 17 and the Android SDK.
-3. Uploads artifact `freefall-mobile-v0.4.0-debug-apk`.
-4. On `main` / manual runs, publishes `freefall-mobile-v0.4.0-debug.apk` to the
+3. Uploads artifact `freefall-mobile-v0.4.1-debug-apk`.
+4. On `main` / manual runs, publishes `freefall-mobile-v0.4.1-debug.apk` to the
    **v0.4.0** GitHub Release for direct public download.
 
 ## Repository layout
@@ -266,7 +273,7 @@ freefall-mobile/
 ├── .github/workflows/build_apk.yml
 ├── .env.example            # committed template (no secrets)
 ├── .gitignore              # ignores .env, build outputs, APKs
-├── android_mcp.py          # MCP stdio server v0.4.0 (HTTP transport)
+├── android_mcp.py          # MCP stdio server v0.4.1 (HTTP transport)
 ├── brain_bridge.py         # Termux bridge: instant + 3-tier failover
 ├── tests/test_smoke.py     # Zero-dependency Python smoke tests
 ├── app/

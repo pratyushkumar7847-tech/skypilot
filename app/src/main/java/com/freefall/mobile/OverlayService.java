@@ -15,6 +15,8 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -60,6 +62,7 @@ public class OverlayService extends Service {
     private static final int REQ_RECORD_AUDIO = 11;
     private static final long RESTART_BACKOFF_MS = 400L;
     public static final String ACTION_PREVIEW_STATE = "com.freefall.mobile.action.PREVIEW_STATE";
+    public static final String ACTION_STOP_MIC = "com.freefall.mobile.action.STOP_MIC";
     public static final String EXTRA_ORB_STATE = "orb_state";
 
     private WindowManager windowManager;
@@ -73,15 +76,38 @@ public class OverlayService extends Service {
     private boolean listening = false;
     private boolean continuousListening = false;
     private boolean sessionActive = false;
+    private boolean dictationMode = false;
+    private int savedNotificationVolume = -1;
+    private int savedSystemVolume = -1;
     private int bubbleSize;
     private int edgeMargin;
     private int screenWidth;
     private int screenHeight;
 
     private final Runnable restartListeningRunnable = () -> {
-        if (sessionActive && continuousListening && !listening) {
+        if (sessionActive && (continuousListening || dictationMode) && !listening) {
             startListening(false);
         }
+    };
+
+    private final Runnable restoreVolumeRunnable = () -> {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) {
+            savedNotificationVolume = -1;
+            savedSystemVolume = -1;
+            return;
+        }
+        try {
+            if (savedNotificationVolume >= 0) {
+                am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotificationVolume, 0);
+            }
+            if (savedSystemVolume >= 0) {
+                am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0);
+            }
+        } catch (Exception ignored) {
+        }
+        savedNotificationVolume = -1;
+        savedSystemVolume = -1;
     };
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
@@ -124,6 +150,10 @@ public class OverlayService extends Service {
         if (bubble == null) {
             addBubble();
         }
+        if (intent != null && ACTION_STOP_MIC.equals(intent.getAction())) {
+            stopListeningSession();
+            return START_STICKY;
+        }
         if (intent != null && ACTION_PREVIEW_STATE.equals(intent.getAction())) {
             String stateName = intent.getStringExtra(EXTRA_ORB_STATE);
             if (stateName != null) {
@@ -160,7 +190,12 @@ public class OverlayService extends Service {
         continuousListening = false;
         sessionActive = false;
         listening = false;
+        dictationMode = false;
         mainHandler.removeCallbacks(restartListeningRunnable);
+        mainHandler.removeCallbacks(restoreVolumeRunnable);
+        if (savedNotificationVolume >= 0 || savedSystemVolume >= 0) {
+            restoreVolumeRunnable.run();
+        }
         mainHandler.removeCallbacks(readScreenReset);
         removeConfirm();
         unregisterScreenReceiver();
@@ -206,6 +241,11 @@ public class OverlayService extends Service {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
         PendingIntent pi = PendingIntent.getActivity(this, 0, open, piFlags);
+        Intent stopMic = new Intent(this, OverlayService.class);
+        stopMic.setAction(ACTION_STOP_MIC);
+        PendingIntent stopPi = PendingIntent.getService(this, 1, stopMic, piFlags);
+        Notification.Action stopAction = new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_stat), "STOP MIC", stopPi).build();
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
@@ -214,6 +254,7 @@ public class OverlayService extends Service {
                 .setContentTitle("SkyPilot")
                 .setContentText("Tap the jelly orb to talk")
                 .setContentIntent(pi)
+                .addAction(stopAction)
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -401,11 +442,17 @@ public class OverlayService extends Service {
 
     private void stopListeningSession() {
         boolean wasContinuous = continuousListening;
+        boolean wasDictation = dictationMode;
         sessionActive = false;
         continuousListening = false;
         listening = false;
+        dictationMode = false;
         mainHandler.removeCallbacks(restartListeningRunnable);
         mainHandler.removeCallbacks(readScreenReset);
+        mainHandler.removeCallbacks(restoreVolumeRunnable);
+        if (savedNotificationVolume >= 0 || savedSystemVolume >= 0) {
+            restoreVolumeRunnable.run();
+        }
         removeConfirm();
         if (speechRecognizer != null) {
             try {
@@ -414,7 +461,7 @@ public class OverlayService extends Service {
             }
         }
         setOrbState(JellyOrbView.State.IDLE);
-        toast(wasContinuous ? "Continuous mic off" : "Mic off");
+        toast(wasDictation ? "Dictation and mic off" : (wasContinuous ? "Continuous mic off" : "Mic off"));
     }
 
     private void startListening(boolean announce) {
@@ -446,6 +493,9 @@ public class OverlayService extends Service {
         if (announce) {
             toast(continuousListening ? "Listening continuously..." : "Listening...");
         }
+        if ((continuousListening || dictationMode) && !announce) {
+            muteBeepBriefly();
+        }
         try {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -454,6 +504,9 @@ public class OverlayService extends Service {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN");
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
             intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
             speechRecognizer.startListening(intent);
         } catch (Exception e) {
@@ -461,7 +514,7 @@ public class OverlayService extends Service {
             listening = false;
             setOrbState(JellyOrbView.State.ERROR);
             toast("Speech recognition failed to start");
-            if (sessionActive && continuousListening) {
+            if (sessionActive && (continuousListening || dictationMode)) {
                 continueAfterTurn(RESTART_BACKOFF_MS);
             } else {
                 continuousListening = false;
@@ -470,8 +523,30 @@ public class OverlayService extends Service {
         }
     }
 
+    private void muteBeepBriefly() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) {
+            return;
+        }
+        try {
+            if (savedNotificationVolume < 0) {
+                savedNotificationVolume = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION);
+            }
+            if (savedSystemVolume < 0) {
+                savedSystemVolume = am.getStreamVolume(AudioManager.STREAM_SYSTEM);
+            }
+            am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0);
+            am.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0);
+        } catch (Exception e) {
+            Log.w(TAG, "could not mute notification/system beep", e);
+            return;
+        }
+        mainHandler.removeCallbacks(restoreVolumeRunnable);
+        mainHandler.postDelayed(restoreVolumeRunnable, 250L);
+    }
+
     private void continueAfterTurn(long delayMs) {
-        if (sessionActive && continuousListening) {
+        if (sessionActive && (continuousListening || dictationMode)) {
             mainHandler.removeCallbacks(restartListeningRunnable);
             mainHandler.postDelayed(restartListeningRunnable, delayMs);
         } else {
@@ -497,6 +572,29 @@ public class OverlayService extends Service {
             }
         }
         return fallback;
+    }
+
+    private static String chooseDictationCandidate(ArrayList<String> matches) {
+        if (matches == null || matches.isEmpty()) {
+            return null;
+        }
+        String first = null;
+        for (String candidate : matches) {
+            if (candidate == null) {
+                continue;
+            }
+            String trimmed = candidate.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (first == null) {
+                first = trimmed;
+            }
+            if (InstantCommands.isDictationStop(trimmed)) {
+                return trimmed;
+            }
+        }
+        return first;
     }
 
     private void setupSpeech() {
@@ -566,11 +664,12 @@ public class OverlayService extends Service {
                             || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                             || error == SpeechRecognizer.ERROR_CLIENT
                             || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY;
-                    if (recoverable && sessionActive && continuousListening) {
+                    if (recoverable && sessionActive && (continuousListening || dictationMode)) {
                         continueAfterTurn(RESTART_BACKOFF_MS);
                     } else {
                         continuousListening = false;
                         sessionActive = false;
+                        dictationMode = false;
                         mainHandler.removeCallbacks(restartListeningRunnable);
                     }
                 }
@@ -583,11 +682,15 @@ public class OverlayService extends Service {
                     listening = false;
                     ArrayList<String> matches = results == null ? null
                             : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    String chosen = chooseCandidate(matches);
+                    String chosen = dictationMode
+                            ? chooseDictationCandidate(matches) : chooseCandidate(matches);
                     if (chosen == null || chosen.isEmpty()) {
                         setOrbState(JellyOrbView.State.ERROR);
                         toast("Didn't catch that");
                         continueAfterTurn(RESTART_BACKOFF_MS);
+                        return;
+                    }
+                    if (handleDictation(chosen)) {
                         return;
                     }
                     sendVoice(chosen);
@@ -618,19 +721,25 @@ public class OverlayService extends Service {
                 JSONObject req = new JSONObject();
                 req.put("text", text);
                 req.put("dry_run", Prefs.isDryRun(OverlayService.this));
-                resp = AgentClient.post("/voice", req);
+                resp = AgentClient.post(OverlayService.this, "/voice", req);
             } catch (Exception e) {
                 resp = null;
             }
             JSONObject direct = null;
             String directError = null;
-            if (resp != null && resp.optBoolean("queued", false)
-                    && !resp.optBoolean("bridge_online", false)
-                    && GeminiClient.hasAnyKey(OverlayService.this)) {
+            boolean bridgeUnavailable = resp == null
+                    || (resp.optBoolean("queued", false) && !resp.optBoolean("bridge_online", false))
+                    || (!resp.optBoolean("ok", false) && !resp.optBoolean("instant", false)
+                        && !resp.optBoolean("needs_confirmation", false));
+            if (bridgeUnavailable && GeminiClient.hasAnyKey(OverlayService.this)) {
                 try {
                     direct = GeminiClient.decide(OverlayService.this, text);
                 } catch (Exception e) {
-                    directError = e.getMessage() == null ? "Gemini request failed" : e.getMessage();
+                    if (e instanceof GeminiClient.QuotaException) {
+                        directError = "quota/rate limit: " + e.getMessage();
+                    } else {
+                        directError = e.getMessage() == null ? "Gemini request failed" : e.getMessage();
+                    }
                 }
             }
             final JSONObject finalResp = resp;
@@ -651,6 +760,76 @@ public class OverlayService extends Service {
                 }
             });
         }, "freefall-voice").start();
+    }
+
+    private boolean handleDictation(String text) {
+        String trimmed = text == null ? "" : text.trim();
+        if (InstantCommands.isDictationStop(trimmed)) {
+            dictationMode = false;
+            toast("Dictation off");
+            setOrbState(JellyOrbView.State.DONE);
+            continueAfterTurn(RESTART_BACKOFF_MS);
+            return true;
+        }
+        if (dictationMode) {
+            appendDictation(trimmed);
+            return true;
+        }
+        if (InstantCommands.isDictationStart(trimmed)) {
+            dictationMode = true;
+            String initial = "";
+            JSONObject parsed = InstantCommands.parse(trimmed);
+            if (parsed != null && "type_text".equals(parsed.optString("action", ""))) {
+                JSONObject params = parsed.optJSONObject("params");
+                if (params != null) {
+                    initial = params.optString("text", "").trim();
+                }
+            }
+            if (!initial.isEmpty()) {
+                appendDictation(initial);
+            } else {
+                toast("Dictation on - speak to type");
+                setOrbState(JellyOrbView.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void appendDictation(final String text) {
+        if (text == null || text.trim().isEmpty()) {
+            continueAfterTurn(RESTART_BACKOFF_MS);
+            return;
+        }
+        toast("Typing: " + SafetyGate.shortText(text));
+        setOrbState(JellyOrbView.State.THINKING);
+        new Thread(() -> {
+            JSONObject resp;
+            try {
+                JSONObject req = new JSONObject();
+                req.put("action", "type_text");
+                req.put("text", text);
+                req.put("dry_run", Prefs.isDryRun(OverlayService.this));
+                req.put("confirm", false);
+                resp = AgentClient.post(OverlayService.this, "/command", req);
+            } catch (Exception e) {
+                resp = null;
+            }
+            final JSONObject finalResp = resp;
+            mainHandler.post(() -> {
+                if (!sessionActive) {
+                    return;
+                }
+                if (finalResp == null) {
+                    setOrbState(JellyOrbView.State.ERROR);
+                    toast("Screen Agent not reachable");
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                    return;
+                }
+                handleVoiceResponse(text, finalResp);
+            });
+        }, "freefall-dictation").start();
     }
 
     private void handleDirectDecision(String transcript, JSONObject decision) {
@@ -680,7 +859,7 @@ public class OverlayService extends Service {
                 }
                 req.put("dry_run", Prefs.isDryRun(OverlayService.this));
                 req.put("confirm", false);
-                resp = AgentClient.post("/command", req);
+                resp = AgentClient.post(OverlayService.this, "/command", req);
             } catch (Exception e) {
                 resp = null;
             }
@@ -848,7 +1027,7 @@ public class OverlayService extends Service {
                 }
                 req.put("confirm", true);
                 req.put("dry_run", Prefs.isDryRun(OverlayService.this));
-                resp = AgentClient.post("/command", req);
+                resp = AgentClient.post(OverlayService.this, "/command", req);
             } catch (Exception e) {
                 resp = null;
             }

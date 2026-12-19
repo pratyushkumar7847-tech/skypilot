@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import java.nio.charset.StandardCharsets;
+import java.security.Key;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -32,10 +33,12 @@ import javax.crypto.spec.SecretKeySpec;
 public final class SecureVault {
     public static final String KEY_1 = "GEMINI_API_KEY_1";
     public static final String KEY_2 = "GEMINI_API_KEY_2";
+    public static final String LOCAL_TOKEN = "LOCAL_AGENT_TOKEN";
 
     private static final String FILE = "skypilot_secure_vault";
     private static final String PREF_KEY_1 = "enc_gemini_api_key_1";
     private static final String PREF_KEY_2 = "enc_gemini_api_key_2";
+    private static final String PREF_KEY_TOKEN = "enc_local_agent_token";
     private static final String PREF_PIN_ENABLED = "pin_enabled";
     private static final String PREF_PIN_SALT = "pin_salt";
     private static final String PREF_PIN_VERIFIER = "pin_verifier";
@@ -48,8 +51,10 @@ public final class SecureVault {
     private static final int PIN_ITERATIONS = 120000;
     private static final int PIN_KEY_BITS = 256;
     private static final String PIN_PREFIX = "p1:";
+    private static final int GCM_IV_BYTES = 12;
 
     private static volatile String cachedPin = null;
+    private static volatile String cachedToken = null;
 
     public static final class VaultLockedException extends Exception {
         public VaultLockedException() {
@@ -71,6 +76,9 @@ public final class SecureVault {
         if (KEY_2.equals(keyName)) {
             return PREF_KEY_2;
         }
+        if (LOCAL_TOKEN.equals(keyName)) {
+            return PREF_KEY_TOKEN;
+        }
         throw new IllegalArgumentException("unknown vault key");
     }
 
@@ -80,6 +88,37 @@ public final class SecureVault {
 
     public static boolean hasAnyKey(Context context) {
         return hasKey(context, KEY_1) || hasKey(context, KEY_2);
+    }
+
+    /**
+     * Returns the local agent bearer token, generating and storing a fresh
+     * random 32-byte token the first time. Kept out of the optional PIN wrapper
+     * so the accessibility service can authenticate loopback calls even when
+     * the API-key vault is PIN locked.
+     */
+    public static synchronized String getOrCreateLocalToken(Context context) {
+        if (cachedToken != null && !cachedToken.isEmpty()) {
+            return cachedToken;
+        }
+        try {
+            String existing = loadPlain(context, PREF_KEY_TOKEN);
+            if (existing != null && !existing.trim().isEmpty()) {
+                cachedToken = existing.trim();
+                return cachedToken;
+            }
+        } catch (Exception ignored) {
+        }
+        byte[] raw = new byte[32];
+        new SecureRandom().nextBytes(raw);
+        String token = Base64.encodeToString(raw,
+                Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+        try {
+            storePlain(context, PREF_KEY_TOKEN, token);
+        } catch (Exception ignored) {
+            // Keep the in-memory token usable even if Keystore is unavailable.
+        }
+        cachedToken = token;
+        return token;
     }
 
     /** Returns the decrypted key, or "" when missing/locked/unreadable. */
@@ -159,7 +198,7 @@ public final class SecureVault {
                     .putString(PREF_PIN_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
                     .putString(PREF_PIN_VERIFIER,
                             Base64.encodeToString(sha256(derived), Base64.NO_WRAP))
-                    .apply();
+                    .commit();
             cachedPin = pin;
             if (existing1 != null) {
                 storePlain(context, PREF_KEY_1, existing1);
@@ -186,7 +225,7 @@ public final class SecureVault {
                 .remove(PREF_PIN_ENABLED)
                 .remove(PREF_PIN_SALT)
                 .remove(PREF_PIN_VERIFIER)
-                .apply();
+                .commit();
         cachedPin = null;
         if (existing1 != null) {
             storePlain(context, PREF_KEY_1, existing1);
@@ -197,8 +236,9 @@ public final class SecureVault {
     }
 
     public static void clearAll(Context context) {
-        prefs(context).edit().clear().apply();
+        prefs(context).edit().clear().commit();
         cachedPin = null;
+        cachedToken = null;
     }
 
     // ------------------------------------------------------------ internals
@@ -209,7 +249,8 @@ public final class SecureVault {
             return null;
         }
         String innerBlob = stored;
-        if (stored.startsWith(PIN_PREFIX)) {
+        boolean pinExempt = PREF_KEY_TOKEN.equals(prefName);
+        if (!pinExempt && stored.startsWith(PIN_PREFIX)) {
             if (!isPinEnabled(context)) {
                 throw new IllegalStateException("PIN metadata missing");
             }
@@ -229,7 +270,8 @@ public final class SecureVault {
     private static void storePlain(Context context, String prefName, String plain) throws Exception {
         String inner = encryptWithKeystore(plain.getBytes(StandardCharsets.UTF_8));
         String toStore;
-        if (isPinEnabled(context)) {
+        boolean pinExempt = PREF_KEY_TOKEN.equals(prefName);
+        if (!pinExempt && isPinEnabled(context)) {
             String pin = cachedPin;
             if (pin == null) {
                 throw new VaultLockedException();
@@ -240,34 +282,95 @@ public final class SecureVault {
         } else {
             toStore = inner;
         }
-        prefs(context).edit().putString(prefName, toStore).apply();
+        boolean committed = prefs(context).edit().putString(prefName, toStore).commit();
+        if (!committed) {
+            throw new IllegalStateException("could not persist encrypted vault data");
+        }
     }
 
-    private static SecretKey getOrCreateKeystoreKey() throws Exception {
-        KeyStore ks = KeyStore.getInstance(KEYSTORE);
-        ks.load(null);
-        if (ks.containsAlias(ALIAS)) {
-            KeyStore.Entry entry = ks.getEntry(ALIAS, null);
-            if (entry instanceof KeyStore.SecretKeyEntry) {
-                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+    private static void deleteKeystoreAlias() {
+        try {
+            KeyStore ks = KeyStore.getInstance(KEYSTORE);
+            ks.load(null);
+            if (ks.containsAlias(ALIAS)) {
+                ks.deleteEntry(ALIAS);
             }
+        } catch (Exception ignored) {
         }
+    }
+
+    private static SecretKey createKeystoreKey(int keySize) throws Exception {
         KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
         KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
                 ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
+                .setKeySize(keySize)
+                .setUserAuthenticationRequired(false)
+                .setRandomizedEncryptionRequired(false)
                 .build();
         kg.init(spec);
         return kg.generateKey();
     }
 
+    private static SecretKey getOrCreateKeystoreKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE);
+        ks.load(null);
+        if (ks.containsAlias(ALIAS)) {
+            try {
+                Key key = ks.getKey(ALIAS, null);
+                if (key instanceof SecretKey) {
+                    return (SecretKey) key;
+                }
+            } catch (Exception ignored) {
+                // Corrupted/invalidated alias: fall through and regenerate it.
+            }
+            try {
+                ks.deleteEntry(ALIAS);
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            return createKeystoreKey(256);
+        } catch (Exception first) {
+            // Some devices only support 128-bit AES in Keystore; regenerate cleanly.
+            deleteKeystoreAlias();
+            return createKeystoreKey(128);
+        }
+    }
+
     private static String encryptWithKeystore(byte[] plain) throws Exception {
+        try {
+            return encryptWithKeystoreOnce(plain);
+        } catch (Exception first) {
+            try {
+                // An older alias may require a Keystore-generated IV; keep it
+                // readable instead of destroying already-stored vault blobs.
+                SecretKey key = getOrCreateKeystoreKey();
+                Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+                cipher.init(Cipher.ENCRYPT_MODE, key);
+                byte[] iv = cipher.getIV();
+                if (iv == null || iv.length == 0) {
+                    throw first;
+                }
+                byte[] ciphertext = cipher.doFinal(plain);
+                return Base64.encodeToString(pack(iv, ciphertext), Base64.NO_WRAP);
+            } catch (Exception second) {
+                // If the Keystore alias was corrupted or invalidated, regenerate
+                // it and retry encryption once with a fresh random 12-byte IV.
+                deleteKeystoreAlias();
+                return encryptWithKeystoreOnce(plain);
+            }
+        }
+    }
+
+    private static String encryptWithKeystoreOnce(byte[] plain) throws Exception {
+        SecretKey key = getOrCreateKeystoreKey();
+        byte[] iv = new byte[GCM_IV_BYTES];
+        new SecureRandom().nextBytes(iv);
         Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey());
-        byte[] iv = cipher.getIV();
+        cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
         byte[] ciphertext = cipher.doFinal(plain);
         return Base64.encodeToString(pack(iv, ciphertext), Base64.NO_WRAP);
     }
@@ -285,12 +388,16 @@ public final class SecureVault {
         byte[] ciphertext = Arrays.copyOfRange(packed, 1 + ivLen, packed.length);
         Cipher cipher = Cipher.getInstance(TRANSFORMATION);
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKeystoreKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
-        return cipher.doFinal(ciphertext);
+        try {
+            return cipher.doFinal(ciphertext);
+        } catch (Exception e) {
+            throw new IllegalStateException("vault key was reset after Keystore corruption; re-save API keys");
+        }
     }
 
     private static String aesGcmEncrypt(SecretKey key, byte[] plain) throws Exception {
         Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-        byte[] iv = new byte[12];
+        byte[] iv = new byte[GCM_IV_BYTES];
         new SecureRandom().nextBytes(iv);
         cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
         return Base64.encodeToString(pack(iv, cipher.doFinal(plain)), Base64.NO_WRAP);
