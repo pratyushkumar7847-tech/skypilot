@@ -1,0 +1,959 @@
+package com.freefall.mobile;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Freefall-Mobile screen agent.
+ *
+ * An AccessibilityService that exposes a small agent API on loopback HTTP
+ * (127.0.0.1:8765) - no Wi-Fi, no ADB, no root, no Wireless Debugging:
+ *
+ *   GET  /health   -> service status + dry-run flag
+ *   GET  /screen   -> read_screen (visible text/buttons and tap centers)
+ *   GET  /voice    -> poll the last queued (non-instant) voice transcript
+ *   POST /command  -> {"action": "...", ...}
+ *   POST /voice    -> {"text": "..."} instant command or queue for the brain
+ *
+ * Actions: read_screen, tap_text, tap_xy, scroll_down, scroll_up, back,
+ * home, recents, type_text. Every mutating action is checked by SafetyGate;
+ * risky ones return {"needs_confirmation": true} until {"confirm": true}.
+ * {"dry_run": true} reports what would happen without touching the screen.
+ */
+public class ScreenAgentService extends AccessibilityService {
+    private static final String TAG = "FreefallAgent";
+    public static final int PORT = 8765;
+    private static final int MAX_ELEMENTS = 120;
+    private static final int MAX_BODY_BYTES = 65536;
+    private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
+            "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
+            "back", "home", "recents", "type_text"));
+
+    private static volatile ScreenAgentService instance;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService workers = Executors.newCachedThreadPool();
+    private volatile boolean serverRunning;
+    private ServerSocket serverSocket;
+    private Thread serverThread;
+
+    private final Object voiceLock = new Object();
+    private String lastVoiceText = "";
+    private long lastVoiceTs = 0L;
+
+    public static ScreenAgentService getInstance() {
+        return instance;
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+        startServer();
+        Log.i(TAG, "accessibility service connected");
+    }
+
+    @Override
+    public boolean onUnbind(android.content.Intent intent) {
+        stopServer();
+        if (instance == this) {
+            instance = null;
+        }
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        stopServer();
+        workers.shutdownNow();
+        if (instance == this) {
+            instance = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        // No event stream is needed: actions are pull-based over loopback HTTP.
+    }
+
+    @Override
+    public void onInterrupt() {
+        // Nothing held open between calls.
+    }
+
+    // ------------------------------------------------------------------ HTTP
+
+    private synchronized void startServer() {
+        if (serverRunning) {
+            return;
+        }
+        serverRunning = true;
+        serverThread = new Thread(() -> {
+            try (ServerSocket ss = new ServerSocket()) {
+                ss.setReuseAddress(true);
+                ss.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT), 32);
+                serverSocket = ss;
+                Log.i(TAG, "agent listening on 127.0.0.1:" + PORT);
+                while (!ss.isClosed()) {
+                    Socket socket;
+                    try {
+                        socket = ss.accept();
+                    } catch (SocketException e) {
+                        break;
+                    }
+                    workers.execute(() -> handleConnection(socket));
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "agent http server stopped", e);
+            } finally {
+                serverRunning = false;
+            }
+        }, "freefall-agent-http");
+        serverThread.start();
+    }
+
+    private synchronized void stopServer() {
+        serverRunning = false;
+        ServerSocket ss = serverSocket;
+        serverSocket = null;
+        if (ss != null) {
+            try {
+                ss.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void handleConnection(Socket socket) {
+        try (Socket s = socket) {
+            s.setSoTimeout(5000);
+            BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+            OutputStream out = new BufferedOutputStream(s.getOutputStream());
+
+            String requestLine = readLine(in);
+            if (requestLine == null || requestLine.trim().isEmpty()) {
+                return;
+            }
+            int contentLength = 0;
+            String line;
+            while ((line = readLine(in)) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+                    if ("content-length".equals(name)) {
+                        try {
+                            contentLength = Integer.parseInt(line.substring(colon + 1).trim());
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            }
+            if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                writeJson(out, 413, err("request body too large"));
+                return;
+            }
+            byte[] bodyBytes = new byte[contentLength];
+            int off = 0;
+            while (off < contentLength) {
+                int n = in.read(bodyBytes, off, contentLength - off);
+                if (n < 0) {
+                    break;
+                }
+                off += n;
+            }
+            String body = new String(bodyBytes, 0, off, StandardCharsets.UTF_8);
+
+            String[] parts = requestLine.split(" ");
+            if (parts.length < 2) {
+                writeJson(out, 400, err("malformed request"));
+                return;
+            }
+            String method = parts[0].toUpperCase(Locale.ROOT);
+            String target = parts[1];
+            String path = target;
+            String query = "";
+            int q = target.indexOf('?');
+            if (q >= 0) {
+                path = target.substring(0, q);
+                query = target.substring(q + 1);
+            }
+
+            JSONObject response;
+            int status = 200;
+            try {
+                if ("GET".equals(method)) {
+                    if ("/health".equals(path)) {
+                        response = healthJson();
+                    } else if ("/screen".equals(path)) {
+                        response = readScreen();
+                    } else if ("/voice".equals(path)) {
+                        response = voicePoll(query);
+                    } else if ("/".equals(path)) {
+                        response = infoJson();
+                    } else {
+                        status = 404;
+                        response = err("unknown endpoint: " + path);
+                    }
+                } else if ("POST".equals(method)) {
+                    JSONObject req = body.trim().isEmpty() ? new JSONObject() : new JSONObject(body);
+                    if ("/command".equals(path)) {
+                        response = dispatchCommand(req);
+                    } else if ("/voice".equals(path)) {
+                        response = handleVoice(req);
+                    } else {
+                        status = 404;
+                        response = err("unknown endpoint: " + path);
+                    }
+                } else {
+                    status = 405;
+                    response = err("method not allowed: " + method);
+                }
+            } catch (JSONException e) {
+                status = 400;
+                response = err("invalid JSON body: " + e.getMessage());
+            } catch (Exception e) {
+                Log.e(TAG, "request failed: " + method + " " + path, e);
+                status = 500;
+                response = err("internal error: " + e.getMessage());
+            }
+            writeJson(out, status, response);
+        } catch (Exception e) {
+            Log.w(TAG, "connection error", e);
+        }
+    }
+
+    private static String readLine(InputStream in) throws Exception {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') {
+                break;
+            }
+            if (b != '\r') {
+                buf.write(b);
+            }
+            if (buf.size() > 8192) {
+                break;
+            }
+        }
+        if (b == -1 && buf.size() == 0) {
+            return null;
+        }
+        return buf.toString(StandardCharsets.UTF_8.name());
+    }
+
+    private static void writeJson(OutputStream out, int status, JSONObject body) throws Exception {
+        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        String reason;
+        switch (status) {
+            case 200: reason = "OK"; break;
+            case 400: reason = "Bad Request"; break;
+            case 404: reason = "Not Found"; break;
+            case 405: reason = "Method Not Allowed"; break;
+            case 413: reason = "Payload Too Large"; break;
+            default: reason = "Internal Server Error"; break;
+        }
+        String head = "HTTP/1.1 " + status + " " + reason + "\r\n"
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + bytes.length + "\r\n"
+                + "Cache-Control: no-store\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.write(bytes);
+        out.flush();
+    }
+
+    private JSONObject healthJson() throws JSONException {
+        JSONObject o = ok("health");
+        o.put("service", "freefall-mobile-agent");
+        o.put("version", "0.2.0");
+        o.put("accessibility", true);
+        o.put("dry_run", Prefs.isDryRun(this));
+        o.put("port", PORT);
+        return o;
+    }
+
+    private JSONObject infoJson() throws JSONException {
+        JSONObject o = healthJson();
+        JSONArray actions = new JSONArray();
+        for (String a : new String[]{"read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
+                "back", "home", "recents", "type_text"}) {
+            actions.put(a);
+        }
+        o.put("actions", actions);
+        return o;
+    }
+
+    // -------------------------------------------------------------- commands
+
+    /**
+     * Runs a command action after the safety gate. Returns needs_confirmation
+     * for risky taps/types unless the request has "confirm": true.
+     */
+    private JSONObject dispatchCommand(JSONObject req) throws Exception {
+        String action = req.optString("action", "").trim();
+        String text = req.optString("text", req.optString("label", ""));
+        boolean dryRun = req.has("dry_run") ? req.optBoolean("dry_run", false) : Prefs.isDryRun(this);
+        boolean confirm = req.optBoolean("confirm", false);
+
+        if (action.isEmpty()) {
+            return err("missing action");
+        }
+        if (!ACTIONS.contains(action)) {
+            return err("unknown action: " + action + " (allowed: " + ACTIONS + ")");
+        }
+
+        String risk = SafetyGate.riskReason(action, text);
+        if (risk != null && !confirm) {
+            JSONObject o = err("confirmation required: " + risk);
+            o.put("needs_confirmation", true);
+            o.put("action", action);
+            o.put("text", text);
+            o.put("reason", risk);
+            o.put("dry_run", dryRun);
+            return o;
+        }
+
+        if (dryRun) {
+            JSONObject o = ok(action);
+            o.put("dry_run", true);
+            o.put("would_run", describe(action, req));
+            if (risk != null) {
+                o.put("confirmed", true);
+            }
+            return o;
+        }
+
+        JSONObject out;
+        switch (action) {
+            case "read_screen":
+                return readScreen();
+            case "tap_text":
+                out = doTapText(text);
+                break;
+            case "tap_xy": {
+                if (!req.has("x") || !req.has("y")) {
+                    return err("tap_xy requires integer x and y");
+                }
+                int x = req.optInt("x", -1);
+                int y = req.optInt("y", -1);
+                if (x < 0 || y < 0 || x > 20000 || y > 20000) {
+                    return err("tap_xy coordinates out of range");
+                }
+                boolean done = dispatchTapBlocking(x, y);
+                out = ok("tap_xy");
+                out.put("x", x);
+                out.put("y", y);
+                out.put("method", "gesture");
+                if (!done) {
+                    out.put("ok", false);
+                    out.put("error", "gesture was not completed");
+                }
+                break;
+            }
+            case "scroll_down":
+                out = doScroll(true);
+                break;
+            case "scroll_up":
+                out = doScroll(false);
+                break;
+            case "back":
+                out = doGlobal("back", GLOBAL_ACTION_BACK);
+                break;
+            case "home":
+                out = doGlobal("home", GLOBAL_ACTION_HOME);
+                break;
+            case "recents":
+                out = doGlobal("recents", GLOBAL_ACTION_RECENTS);
+                break;
+            case "type_text": {
+                out = doTypeText(text);
+                break;
+            }
+            default:
+                return err("unknown action: " + action);
+        }
+        if (risk != null) {
+            out.put("confirmed", true);
+        }
+        return out;
+    }
+
+    private String describe(String action, JSONObject req) {
+        switch (action) {
+            case "tap_text":
+                return "tap element with text \"" + req.optString("text", req.optString("label", "")) + "\"";
+            case "tap_xy":
+                return "tap at (" + req.optInt("x") + ", " + req.optInt("y") + ")";
+            case "type_text":
+                return "type \"" + SafetyGate.shortText(req.optString("text", "")) + "\"";
+            case "read_screen":
+                return "read visible screen elements";
+            case "scroll_down":
+            case "scroll_up":
+                return "scroll " + (action.endsWith("down") ? "down" : "up");
+            default:
+                return action;
+        }
+    }
+
+    private JSONObject handleVoice(JSONObject req) throws Exception {
+        String text = req.optString("text", "").trim();
+        if (text.isEmpty()) {
+            return err("missing text");
+        }
+        JSONObject parsed = InstantCommands.parse(text);
+        if (parsed != null) {
+            JSONObject cmd = new JSONObject();
+            cmd.put("action", parsed.getString("action"));
+            JSONObject p = parsed.getJSONObject("params");
+            Iterator<String> keys = p.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                cmd.put(k, p.get(k));
+            }
+            JSONObject out = dispatchCommand(cmd);
+            out.put("transcript", text);
+            out.put("instant", true);
+            return out;
+        }
+        rememberVoice(text);
+        JSONObject o = ok("voice");
+        o.put("queued", true);
+        o.put("transcript", text);
+        o.put("detail", "not an instant command; queued for the Termux brain bridge");
+        return o;
+    }
+
+    private void rememberVoice(String text) {
+        synchronized (voiceLock) {
+            lastVoiceText = text;
+            lastVoiceTs = Math.max(System.currentTimeMillis(), lastVoiceTs + 1);
+        }
+    }
+
+    private JSONObject voicePoll(String query) throws JSONException {
+        long since = 0L;
+        if (query != null) {
+            for (String kv : query.split("&")) {
+                int eq = kv.indexOf('=');
+                if (eq > 0 && "since".equals(kv.substring(0, eq))) {
+                    try {
+                        since = Long.parseLong(kv.substring(eq + 1));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        synchronized (voiceLock) {
+            JSONObject o = ok("voice_poll");
+            o.put("ts", lastVoiceTs);
+            o.put("text", lastVoiceText);
+            o.put("new", lastVoiceTs > since && !lastVoiceText.isEmpty());
+            return o;
+        }
+    }
+
+    // ------------------------------------------------------------ screen read
+
+    private JSONObject readScreen() {
+        return onMain(this::buildScreenJson, errorNow("read_screen", "main thread timeout"));
+    }
+
+    private JSONObject buildScreenJson() throws JSONException {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) {
+            return err("no active window (is the accessibility service enabled?)");
+        }
+        JSONArray elements = new JSONArray();
+        collectNodes(root, elements, 0, new int[]{0});
+        JSONObject out = ok("read_screen");
+        CharSequence pkg = root.getPackageName();
+        out.put("package", pkg == null ? "" : pkg.toString());
+        out.put("count", elements.length());
+        out.put("elements", elements);
+        return out;
+    }
+
+    private void collectNodes(AccessibilityNodeInfo node, JSONArray out, int depth, int[] count) {
+        if (node == null || depth > 40 || count[0] >= MAX_ELEMENTS) {
+            return;
+        }
+        try {
+            String text = safe(node.getText());
+            String desc = safe(node.getContentDescription());
+            boolean clickable = node.isClickable();
+            boolean editable = node.isEditable();
+            if (!text.isEmpty() || !desc.isEmpty() || editable) {
+                Rect r = new Rect();
+                node.getBoundsInScreen(r);
+                if (r.width() > 0 && r.height() > 0 && count[0] < MAX_ELEMENTS) {
+                    JSONObject e = new JSONObject();
+                    e.put("text", clip(text, 120));
+                    e.put("desc", clip(desc, 120));
+                    e.put("clickable", clickable);
+                    e.put("editable", editable);
+                    e.put("scrollable", node.isScrollable());
+                    e.put("x", r.left);
+                    e.put("y", r.top);
+                    e.put("w", r.width());
+                    e.put("h", r.height());
+                    e.put("cx", r.centerX());
+                    e.put("cy", r.centerY());
+                    e.put("class", simpleClass(safe(node.getClassName())));
+                    out.put(e);
+                    count[0]++;
+                }
+            }
+            int childCount = node.getChildCount();
+            for (int i = 0; i < childCount && count[0] < MAX_ELEMENTS; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) {
+                    collectNodes(child, out, depth + 1, count);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "node collect failed", e);
+        }
+    }
+
+    private AccessibilityNodeInfo findTextNode(String target) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) {
+            return null;
+        }
+        String needle = target.trim().toLowerCase(Locale.ROOT);
+        if (needle.isEmpty()) {
+            return null;
+        }
+        AccessibilityNodeInfo containsMatch = null;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 3000) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            String text = safe(n.getText()).trim();
+            String desc = safe(n.getContentDescription()).trim();
+            String textLower = text.toLowerCase(Locale.ROOT);
+            String descLower = desc.toLowerCase(Locale.ROOT);
+            if (textLower.equals(needle) || descLower.equals(needle)) {
+                return n;
+            }
+            if (containsMatch == null
+                    && ((!textLower.isEmpty() && textLower.contains(needle))
+                    || (!descLower.isEmpty() && descLower.contains(needle)))) {
+                containsMatch = n;
+            }
+            int childCount = n.getChildCount();
+            for (int i = 0; i < childCount; i++) {
+                AccessibilityNodeInfo child = n.getChild(i);
+                if (child != null) {
+                    queue.add(child);
+                }
+            }
+        }
+        return containsMatch;
+    }
+
+    private AccessibilityNodeInfo clickableAncestor(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo current = node;
+        for (int i = 0; i < 8 && current != null; i++) {
+            if (current.isClickable() && current.isEnabled()) {
+                return current;
+            }
+            current = current.getParent();
+        }
+        return null;
+    }
+
+    private String nodeLabel(AccessibilityNodeInfo node) {
+        if (node == null) {
+            return "";
+        }
+        String text = safe(node.getText()).trim();
+        if (!text.isEmpty()) {
+            return text;
+        }
+        return safe(node.getContentDescription()).trim();
+    }
+
+    private JSONObject doTapText(String target) throws Exception {
+        String wanted = target == null ? "" : target.trim();
+        if (wanted.isEmpty()) {
+            return err("tap_text requires text");
+        }
+        JSONObject prep = onMain(() -> {
+            AccessibilityNodeInfo node = findTextNode(wanted);
+            if (node == null) {
+                return err("text not found on screen: \"" + SafetyGate.shortText(wanted) + "\"");
+            }
+            String matched = nodeLabel(node);
+            AccessibilityNodeInfo clickable = clickableAncestor(node);
+            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                JSONObject o = ok("tap_text");
+                o.put("matched", matched);
+                o.put("method", "ACTION_CLICK");
+                return o;
+            }
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            if (r.width() <= 0 || r.height() <= 0) {
+                return err("matched element has no on-screen bounds: \"" + SafetyGate.shortText(matched) + "\"");
+            }
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("needs_gesture", true);
+            o.put("matched", matched);
+            o.put("cx", r.centerX());
+            o.put("cy", r.centerY());
+            return o;
+        }, errorNow("tap_text", "main thread timeout"));
+
+        if (prep.optBoolean("ok", false)) {
+            return prep;
+        }
+        if (!prep.optBoolean("needs_gesture", false)) {
+            return prep;
+        }
+        int cx = prep.getInt("cx");
+        int cy = prep.getInt("cy");
+        boolean done = dispatchTapBlocking(cx, cy);
+        JSONObject out = ok("tap_text");
+        out.put("matched", prep.optString("matched"));
+        out.put("x", cx);
+        out.put("y", cy);
+        out.put("method", "gesture");
+        if (!done) {
+            out.put("ok", false);
+            out.put("error", "gesture was not completed");
+        }
+        return out;
+    }
+
+    private JSONObject doTypeText(String text) throws Exception {
+        if (text == null || text.isEmpty()) {
+            return err("type_text requires non-empty text");
+        }
+        return onMain(() -> {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) {
+                return err("no active window");
+            }
+            AccessibilityNodeInfo node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (node == null || !node.isEditable()) {
+                node = findFirstEditable(root);
+            }
+            if (node == null) {
+                return err("no focused or editable text field found");
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            boolean done = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            JSONObject out = ok("type_text");
+            out.put("method", "ACTION_SET_TEXT");
+            out.put("chars", text.length());
+            if (!done) {
+                out.put("ok", false);
+                out.put("error", "text field rejected ACTION_SET_TEXT");
+            }
+            return out;
+        }, errorNow("type_text", "main thread timeout"));
+    }
+
+    private AccessibilityNodeInfo findFirstEditable(AccessibilityNodeInfo root) {
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 3000) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            if (n.isEditable() && n.isEnabled()) {
+                return n;
+            }
+            int childCount = n.getChildCount();
+            for (int i = 0; i < childCount; i++) {
+                AccessibilityNodeInfo child = n.getChild(i);
+                if (child != null) {
+                    queue.add(child);
+                }
+            }
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo root) {
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 3000) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            if (n.isScrollable() && n.isEnabled()) {
+                return n;
+            }
+            int childCount = n.getChildCount();
+            for (int i = 0; i < childCount; i++) {
+                AccessibilityNodeInfo child = n.getChild(i);
+                if (child != null) {
+                    queue.add(child);
+                }
+            }
+        }
+        return null;
+    }
+
+    private JSONObject doScroll(boolean down) throws Exception {
+        String action = down ? "scroll_down" : "scroll_up";
+        JSONObject prep = onMain(() -> {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null) {
+                AccessibilityNodeInfo scrollable = findScrollable(root);
+                if (scrollable != null) {
+                    int act = down ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                            : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+                    if (scrollable.performAction(act)) {
+                        JSONObject o = ok(action);
+                        o.put("method", "ACTION_SCROLL");
+                        return o;
+                    }
+                }
+            }
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            int w = Math.max(1, dm.widthPixels);
+            int h = Math.max(1, dm.heightPixels);
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("needs_gesture", true);
+            o.put("x", w / 2);
+            o.put("y1", (int) (h * (down ? 0.72 : 0.28)));
+            o.put("y2", (int) (h * (down ? 0.28 : 0.72)));
+            return o;
+        }, errorNow(action, "main thread timeout"));
+
+        if (prep.optBoolean("ok", false)) {
+            return prep;
+        }
+        if (!prep.optBoolean("needs_gesture", false)) {
+            return prep;
+        }
+        boolean done = dispatchSwipeBlocking(prep.getInt("x"), prep.getInt("y1"),
+                prep.getInt("x"), prep.getInt("y2"), 280);
+        JSONObject out = ok(action);
+        out.put("method", "gesture");
+        if (!done) {
+            out.put("ok", false);
+            out.put("error", "gesture was not completed");
+        }
+        return out;
+    }
+
+    private JSONObject doGlobal(String action, int globalAction) {
+        Boolean done = onMain(() -> performGlobalAction(globalAction), Boolean.FALSE);
+        try {
+            JSONObject out = ok(action);
+            boolean ok = Boolean.TRUE.equals(done);
+            out.put("ok", ok);
+            if (!ok) {
+                out.put("error", "global action failed");
+            }
+            return out;
+        } catch (JSONException e) {
+            return errorNow(action, e.getMessage());
+        }
+    }
+
+    // -------------------------------------------------------------- gestures
+
+    private boolean dispatchTapBlocking(int x, int y) {
+        CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] ok = {false};
+        mainHandler.post(() -> {
+            try {
+                Path path = new Path();
+                path.moveTo(x, y);
+                GestureDescription.StrokeDescription stroke =
+                        new GestureDescription.StrokeDescription(path, 0, 80);
+                GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                boolean accepted = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        ok[0] = true;
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        latch.countDown();
+                    }
+                }, mainHandler);
+                if (!accepted) {
+                    latch.countDown();
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "tap gesture failed", e);
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(4, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    private boolean dispatchSwipeBlocking(int x1, int y1, int x2, int y2, int durationMs) {
+        CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] ok = {false};
+        mainHandler.post(() -> {
+            try {
+                Path path = new Path();
+                path.moveTo(x1, y1);
+                path.lineTo(x2, y2);
+                GestureDescription.StrokeDescription stroke =
+                        new GestureDescription.StrokeDescription(path, 0, Math.max(50, durationMs));
+                GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                boolean accepted = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        ok[0] = true;
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        latch.countDown();
+                    }
+                }, mainHandler);
+                if (!accepted) {
+                    latch.countDown();
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "swipe gesture failed", e);
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(4, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    // --------------------------------------------------------------- helpers
+
+    private <T> T onMain(Callable<T> task, T fallback) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                return task.call();
+            } catch (Exception e) {
+                Log.e(TAG, "main task failed", e);
+                return fallback;
+            }
+        }
+        final Object[] holder = new Object[]{fallback};
+        final CountDownLatch latch = new CountDownLatch(1);
+        mainHandler.post(() -> {
+            try {
+                holder[0] = task.call();
+            } catch (Exception e) {
+                Log.e(TAG, "main task failed", e);
+            } finally {
+                latch.countDown();
+            }
+        });
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                Log.w(TAG, "main task timed out");
+                return fallback;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return fallback;
+        }
+        @SuppressWarnings("unchecked")
+        T result = (T) holder[0];
+        return result;
+    }
+
+    private static JSONObject ok(String action) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("ok", true);
+        o.put("action", action);
+        return o;
+    }
+
+    private static JSONObject err(String message) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("ok", false);
+        o.put("error", message == null ? "error" : message);
+        return o;
+    }
+
+    private static JSONObject errorNow(String action, String message) {
+        try {
+            JSONObject o = err(message);
+            o.put("action", action);
+            return o;
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
+    }
+
+    private static String safe(CharSequence cs) {
+        return cs == null ? "" : cs.toString();
+    }
+
+    private static String clip(String s, int max) {
+        String t = s == null ? "" : s.trim();
+        return t.length() <= max ? t : t.substring(0, max - 1) + "\u2026";
+    }
+
+    private static String simpleClass(String name) {
+        if (name == null) {
+            return "";
+        }
+        int dot = name.lastIndexOf('.');
+        return dot >= 0 ? name.substring(dot + 1) : name;
+    }
+}

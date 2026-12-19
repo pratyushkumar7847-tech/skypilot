@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Freefall-Mobile v0.2: Zero-dependency Android Screen-Control MCP Server.
+
+The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
+Freefall-Mobile Android app's own loopback agent on http://127.0.0.1:8765, so
+no Wi-Fi, Wireless Debugging, ADB or root is required.
+
+Run as an MCP stdio server (for OpenCode, Antigravity, Claude Desktop, ...):
+
+    python3 ~/freefall-mobile/android_mcp.py
+
+or check connectivity:
+
+    python3 ~/freefall-mobile/android_mcp.py --health
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional
+
+VERSION = "0.2.0"
+SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
+PROTOCOL_VERSION = "2024-11-05"
+DEFAULT_URL = "http://127.0.0.1:8765"
+
+ACTIONS = (
+    "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
+    "back", "home", "recents", "type_text",
+)
+
+# Instant-command grammar, shared in spirit with the app's InstantCommands.java.
+_POLITE = re.compile(
+    r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I
+)
+_PLEASE_SUFFIX = re.compile(r"\s+please[.!]*$", re.I)
+_SCROLL_DOWN = re.compile(
+    r"^(?:scroll\s+down(?:\s+\d{1,3})?|swipe\s+up|page\s+down|scroll\s+down\s+a\s+bit)$", re.I
+)
+_SCROLL_UP = re.compile(
+    r"^(?:scroll\s+up(?:\s+\d{1,3})?|swipe\s+down|page\s+up|scroll\s+up\s+a\s+bit)$", re.I
+)
+_BACK = re.compile(r"^(?:go\s+)?back(?:\s+one\s+page)?$", re.I)
+_HOME = re.compile(r"^(?:go\s+)?(?:home|to\s+home(?:\s+screen)?)$", re.I)
+_RECENTS = re.compile(
+    r"^(?:open\s+|show\s+|go\s+to\s+)?(?:recents|recent\s+apps|app\s+switcher)$", re.I
+)
+_READ = re.compile(
+    r"^(?:read(?:\s+(?:the\s+)?screen)?|what(?:'s| is) on(?:\s+the\s+)?screen|"
+    r"describe(?:\s+the\s+)?screen|what\s+can\s+you\s+see)$",
+    re.I,
+)
+_TAP_XY = re.compile(r"^(?:tap|click)\s+(?:at\s+)?(\d{1,5})\s*[,\s]\s*(\d{1,5})$", re.I)
+_TAP_TEXT = re.compile(r"^(?:tap|click|press)\s+(?:on\s+)?(.+)$", re.I)
+_TYPE_TEXT = re.compile(r"^(?:type|write|enter)\s+(.+)$", re.I)
+
+
+def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
+    """Freefall-style instant command: local grammar, under a millisecond."""
+    if not raw:
+        return None
+    phrase = raw.strip()
+    phrase = _POLITE.sub("", phrase).strip()
+    phrase = _PLEASE_SUFFIX.sub("", phrase).strip()
+    if not phrase:
+        return None
+    if _READ.match(phrase):
+        return {"action": "read_screen", "params": {}}
+    if _SCROLL_DOWN.match(phrase):
+        return {"action": "scroll_down", "params": {}}
+    if _SCROLL_UP.match(phrase):
+        return {"action": "scroll_up", "params": {}}
+    if _BACK.match(phrase):
+        return {"action": "back", "params": {}}
+    if _HOME.match(phrase):
+        return {"action": "home", "params": {}}
+    if _RECENTS.match(phrase):
+        return {"action": "recents", "params": {}}
+    m = _TAP_XY.match(phrase)
+    if m:
+        return {"action": "tap_xy", "params": {"x": int(m.group(1)), "y": int(m.group(2))}}
+    m = _TYPE_TEXT.match(phrase)
+    if m:
+        return {"action": "type_text", "params": {"text": strip_quotes(m.group(1).strip())}}
+    m = _TAP_TEXT.match(phrase)
+    if m:
+        label = strip_quotes(m.group(1).strip())
+        if label:
+            return {"action": "tap_text", "params": {"text": label}}
+    return None
+
+
+def strip_quotes(text: str) -> str:
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        return text[1:-1].strip()
+    return text
+
+
+# --------------------------------------------------------------------- agent
+
+
+class AgentError(RuntimeError):
+    pass
+
+
+def http_json(base_url: str, method: str, path: str, body: Optional[Dict[str, Any]] = None,
+              timeout: float = 8.0) -> Dict[str, Any]:
+    url = base_url.rstrip("/") + path
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        status = exc.code
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return {
+            "ok": False,
+            "offline": True,
+            "error": (
+                f"Cannot reach Freefall-Mobile at {base_url} ({reason}). "
+                "Enable the app's Accessibility service 'Freefall Screen Agent' and keep the app installed."
+            ),
+        }
+    try:
+        out = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        out = {"ok": False, "error": f"non-JSON response (HTTP {status})", "body": raw[:300]}
+    if not isinstance(out, dict):
+        out = {"ok": False, "error": "unexpected response shape", "body": raw[:300]}
+    if status >= 400 and "ok" not in out:
+        out["ok"] = False
+    return out
+
+
+def agent_health(base_url: str) -> Dict[str, Any]:
+    return http_json(base_url, "GET", "/health", timeout=4.0)
+
+
+def agent_screen(base_url: str) -> Dict[str, Any]:
+    return http_json(base_url, "GET", "/screen", timeout=8.0)
+
+
+def agent_command(base_url: str, action: str, *, dry_run: bool = True, confirm: bool = False,
+                  params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"action": action, "dry_run": bool(dry_run), "confirm": bool(confirm)}
+    for k, v in (params or {}).items():
+        if k not in ("action", "dry_run", "confirm"):
+            body[k] = v
+    return http_json(base_url, "POST", "/command", body)
+
+
+def _schema(props: Optional[Dict[str, Any]] = None, required: Optional[List[str]] = None) -> Dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": props or {},
+        "required": required or [],
+        "additionalProperties": False,
+    }
+
+
+_DRY = {
+    "dry_run": {"type": "boolean", "default": True,
+                "description": "Report what would happen without touching the screen (default true)."},
+    "confirm": {"type": "boolean", "default": False,
+                "description": "Explicitly confirm a risky action flagged by the safety gate."},
+}
+
+TOOLS: List[Dict[str, Any]] = [
+    {"name": "phone_health", "description": "Check whether the local Freefall-Mobile agent is reachable on 127.0.0.1:8765.",
+     "inputSchema": _schema()},
+    {"name": "read_screen", "description": "Read visible screen elements (text, descriptions, buttons, tap centers, bounds).",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "tap_text", "description": "Tap the visible element whose text or description matches. Safety gate asks before risky taps.",
+     "inputSchema": _schema({"text": {"type": "string"}, **_DRY}, ["text"])},
+    {"name": "tap_xy", "description": "Tap screen pixel (x, y). Safety gate asks for risky targets when known.",
+     "inputSchema": _schema({"x": {"type": "integer"}, "y": {"type": "integer"}, **_DRY}, ["x", "y"])},
+    {"name": "scroll_down", "description": "Scroll the screen down (swipe up).", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "scroll_up", "description": "Scroll the screen up (swipe down).", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "back", "description": "Press Android Back.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "home", "description": "Go to the Android home screen.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "recents", "description": "Open the recent-apps overview.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "type_text", "description": "Type text into the focused/editable field. Safety gate asks for risky text.",
+     "inputSchema": _schema({"text": {"type": "string"}, **_DRY}, ["text"])},
+    {"name": "instant_cmd", "description": "Freefall-style instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen').",
+     "inputSchema": _schema({"phrase": {"type": "string"}, "dry_run": _DRY["dry_run"], "confirm": _DRY["confirm"]}, ["phrase"])},
+    {"name": "decide", "description": "Fast local planner: maps an instant phrase to one phone action, or reports that the request needs a model.",
+     "inputSchema": _schema({"text": {"type": "string"}}, ["text"])},
+]
+
+
+def call_tool(base_url: str, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    dry = bool(args.get("dry_run", True))
+    confirm = bool(args.get("confirm", False))
+    if name == "phone_health":
+        return agent_health(base_url)
+    if name == "read_screen":
+        return agent_screen(base_url)
+    if name == "tap_text":
+        return agent_command(base_url, "tap_text", dry_run=dry, confirm=confirm,
+                             params={"text": str(args.get("text", ""))})
+    if name == "tap_xy":
+        return agent_command(base_url, "tap_xy", dry_run=dry, confirm=confirm,
+                             params={"x": int(args.get("x", 0)), "y": int(args.get("y", 0))})
+    if name in ("scroll_down", "scroll_up", "back", "home", "recents"):
+        return agent_command(base_url, name, dry_run=dry, confirm=confirm)
+    if name == "type_text":
+        return agent_command(base_url, "type_text", dry_run=dry, confirm=confirm,
+                             params={"text": str(args.get("text", ""))})
+    if name == "instant_cmd":
+        phrase = str(args.get("phrase", ""))
+        parsed = instant_parse(phrase)
+        if parsed is None:
+            return {"ok": False, "error": f"not an instant command: {phrase!r}",
+                    "hint": "Use a model or decide for natural language."}
+        return agent_command(base_url, parsed["action"], dry_run=dry, confirm=confirm,
+                             params=parsed["params"])
+    if name == "decide":
+        text = str(args.get("text", ""))
+        parsed = instant_parse(text)
+        if parsed is None:
+            return {"ok": False, "needs_brain": True,
+                    "error": "not an instant command; this needs a language model"}
+        out = dict(parsed)
+        out["ok"] = True
+        out["tier"] = "local-planner"
+        return out
+    return {"ok": False, "error": f"Unknown tool: {name}"}
+
+
+# ------------------------------------------------------------------ MCP loop
+
+
+def _write(msg: Dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+
+def _handle(base_url: str, req: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    mid = req.get("id")
+    method = req.get("method", "")
+    params = req.get("params") or {}
+    if mid is None:
+        return None  # notification
+    if method == "initialize":
+        result: Any = {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": SERVER_INFO,
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        name = params.get("name", "")
+        arguments = params.get("arguments") or {}
+        try:
+            out = call_tool(base_url, name, arguments)
+        except Exception as exc:  # never crash the MCP loop on a bad argument
+            out = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        is_error = not bool(out.get("ok", False))
+        result = {
+            "content": [{"type": "text", "text": json.dumps(out, indent=2, ensure_ascii=False)}],
+            "isError": is_error,
+        }
+    else:
+        return {"jsonrpc": "2.0", "id": mid,
+                "error": {"code": -32601, "message": f"Method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.2 MCP server (loopback HTTP transport)")
+    parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
+    parser.add_argument("--health", action="store_true", help="print agent health and exit")
+    parser.add_argument("--version", action="store_true", help="print version and exit")
+    args = parser.parse_args(argv)
+    if args.version:
+        print(f"freefall-mobile {VERSION}")
+        return 0
+    if args.health:
+        out = agent_health(args.url)
+        print(json.dumps(out, indent=2))
+        return 0 if out.get("ok") else 1
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(req, dict):
+            continue
+        resp = _handle(args.url, req)
+        if resp is not None:
+            _write(resp)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
