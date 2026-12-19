@@ -20,11 +20,13 @@ import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -45,6 +47,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -66,6 +69,13 @@ public class OverlayService extends Service {
     private static final int NOTIFICATION_ID = 1001;
     private static final int REQ_RECORD_AUDIO = 11;
     private static final long RESTART_BACKOFF_MS = 400L;
+    private static final long SILENCE_RESTART_MS = 150L;
+    private static final long HARD_BACKOFF_MS_1 = 400L;
+    private static final long HARD_BACKOFF_MS_2 = 800L;
+    private static final long HARD_BACKOFF_MS_3 = 1500L;
+    private static final long WATCHDOG_INTERVAL_MS = 4000L;
+    private static final long WATCHDOG_STALE_MS = 12000L;
+    private static final long SPEECH_SAFETY_TIMEOUT_MS = 15000L;
     private static final long IDLE_TUCK_DELAY_MS = 5000L;
     private static final long DONE_AUTO_RETURN_MS = 1900L;
     private static final long REPLY_BUBBLE_MS = 6000L;
@@ -83,11 +93,24 @@ public class OverlayService extends Service {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean screenReceiverRegistered = false;
 
+    // Hard user-intent lock: ONLY the orb OFF tap, notification STOP MIC, or
+    // onDestroy() may clear this flag. No error, timeout, TTS finish, agent
+    // finish, or auto-hide tuck may ever turn the pinned microphone off.
+    private boolean micPinnedOn = false;
     private boolean listening = false;
     private boolean continuousListening = false;
     private boolean sessionActive = false;
     private boolean dictationMode = false;
     private boolean speaking = false;
+    private boolean actionRunning = false;
+    private boolean usingOnDeviceRecognizer = false;
+    private boolean onDeviceFailedForSession = false;
+    private int recognizerGeneration = 0;
+    private int hardErrorBackoffIndex = 0;
+    private long lastRecognizerEventMs = 0L;
+    private int speechSequence = 0;
+    private Runnable speechSafetyRunnable;
+    private RecognizerBeepSilencer beepSilencer;
     private boolean tucked = false;
     private boolean tuckedOnLeft = false;
     private VoiceSpeaker voiceSpeaker;
@@ -97,38 +120,50 @@ public class OverlayService extends Service {
     private WindowManager.LayoutParams edgeTabParams;
     private TextView replyBubbleView;
     private WindowManager.LayoutParams replyBubbleParams;
-    private int savedNotificationVolume = -1;
-    private int savedSystemVolume = -1;
     private int bubbleSize;
     private int edgeMargin;
     private int screenWidth;
     private int screenHeight;
 
     private final Runnable restartListeningRunnable = () -> {
-        if (sessionActive && (continuousListening || dictationMode)
-                && !listening && !speaking && !tucked) {
-            startListening(false);
-        }
-    };
-
-    private final Runnable restoreVolumeRunnable = () -> {
-        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am == null) {
-            savedNotificationVolume = -1;
-            savedSystemVolume = -1;
+        if (!isPinnedOrSessionActive() || listening || speaking || actionRunning
+                || activeAgentRunner != null) {
             return;
         }
-        try {
-            if (savedNotificationVolume >= 0) {
-                am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotificationVolume, 0);
-            }
-            if (savedSystemVolume >= 0) {
-                am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0);
-            }
-        } catch (Exception ignored) {
+        if (tucked && !micPinnedOn) {
+            return;
         }
-        savedNotificationVolume = -1;
-        savedSystemVolume = -1;
+        if (micPinnedOn) {
+            sessionActive = true;
+            continuousListening = true;
+        }
+        startListening(false);
+    };
+
+    private final Runnable watchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!micPinnedOn) {
+                return;
+            }
+            boolean busy = speaking || isVoiceSpeaking() || actionRunning
+                    || activeAgentRunner != null || confirmPanel != null;
+            long now = SystemClock.elapsedRealtime();
+            if (!busy && now - lastRecognizerEventMs > WATCHDOG_STALE_MS) {
+                Log.w(TAG, "mic watchdog: recognizer stalled, forcing restart");
+                listening = false;
+                mainHandler.removeCallbacks(restartListeningRunnable);
+                sessionActive = true;
+                continuousListening = true;
+                recreateSpeechRecognizer();
+                lastRecognizerEventMs = now;
+                if (bubble != null) {
+                    setOrbState(JellyOrbView.State.LISTENING);
+                }
+                startListening(false);
+            }
+            mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
+        }
     };
 
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
@@ -157,6 +192,7 @@ public class OverlayService extends Service {
         startAsForeground();
         addBubble();
         registerScreenReceiver();
+        beepSilencer = new RecognizerBeepSilencer();
         setupSpeech();
         voiceSpeaker = new VoiceSpeaker(this);
     }
@@ -213,34 +249,36 @@ public class OverlayService extends Service {
     @Override
     public void onDestroy() {
         abortActiveAgent();
+        micPinnedOn = false;
         continuousListening = false;
         sessionActive = false;
         listening = false;
         speaking = false;
+        actionRunning = false;
         dictationMode = false;
+        speechSequence++;
         cancelIdleTuck();
         cancelSlideAnimation();
+        mainHandler.removeCallbacks(watchdogRunnable);
         mainHandler.removeCallbacks(restartListeningRunnable);
-        mainHandler.removeCallbacks(restoreVolumeRunnable);
-        if (savedNotificationVolume >= 0 || savedSystemVolume >= 0) {
-            restoreVolumeRunnable.run();
+        if (speechSafetyRunnable != null) {
+            mainHandler.removeCallbacks(speechSafetyRunnable);
+            speechSafetyRunnable = null;
         }
         mainHandler.removeCallbacks(hideReplyRunnable);
         if (voiceSpeaker != null) {
             voiceSpeaker.shutdown();
             voiceSpeaker = null;
         }
+        if (beepSilencer != null) {
+            beepSilencer.release();
+            beepSilencer = null;
+        }
         removeConfirm();
         removeReplyBubble();
         removeEdgeTab();
         unregisterScreenReceiver();
-        if (speechRecognizer != null) {
-            try {
-                speechRecognizer.destroy();
-            } catch (Exception ignored) {
-            }
-            speechRecognizer = null;
-        }
+        destroySpeechRecognizer();
         if (bubble != null) {
             bubble.releaseAnimations();
             try {
@@ -292,11 +330,19 @@ public class OverlayService extends Service {
                 .addAction(stopAction)
                 .setOngoing(true)
                 .build();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-        } else {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                startForeground(NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                return;
+            } catch (Exception e) {
+                Log.w(TAG, "typed startForeground failed, retrying safely", e);
+            }
+        }
+        try {
             startForeground(NOTIFICATION_ID, notification);
+        } catch (Exception e) {
+            Log.e(TAG, "startForeground failed", e);
         }
     }
 
@@ -481,7 +527,7 @@ public class OverlayService extends Service {
             untuckOrb(true);
             return;
         }
-        if (sessionActive) {
+        if (micPinnedOn || sessionActive) {
             stopListeningSession();
             return;
         }
@@ -491,39 +537,58 @@ public class OverlayService extends Service {
             openMainActivity();
             return;
         }
-        if (speechRecognizer == null) {
-            setupSpeech();
+        onDeviceFailedForSession = false;
+        hardErrorBackoffIndex = 0;
+        if (speechRecognizer != null) {
+            destroySpeechRecognizer();
         }
-        if (speechRecognizer == null || !SpeechRecognizer.isRecognitionAvailable(this)) {
+        setupSpeech();
+        if (speechRecognizer == null) {
             toast("No on-device speech recognizer is available on this device");
             return;
         }
+        // Hard pin: once turned ON, only the explicit orb OFF tap or the
+        // notification STOP MIC action (or service destroy) turns it off.
+        micPinnedOn = true;
         sessionActive = true;
-        // Seamless always-on hybrid mic: one tap keeps the session active
-        // until the orb is tapped again or the notification STOP MIC fires.
         continuousListening = true;
+        listening = false;
+        speaking = false;
+        actionRunning = false;
+        lastRecognizerEventMs = SystemClock.elapsedRealtime();
+        refreshBeepSilence();
+        startWatchdog();
         startListening(true);
     }
 
+    /**
+     * Explicit user stop only: called from the orb OFF tap and the notification
+     * STOP MIC action. This is one of the only places that clears micPinnedOn.
+     */
     private void stopListeningSession() {
         abortActiveAgent();
         boolean wasContinuous = continuousListening;
         boolean wasDictation = dictationMode;
+        micPinnedOn = false;
         sessionActive = false;
         continuousListening = false;
         listening = false;
         speaking = false;
+        actionRunning = false;
         dictationMode = false;
+        speechSequence++;
         if (voiceSpeaker != null) {
             voiceSpeaker.stop();
         }
         cancelIdleTuck();
         cancelSlideAnimation();
+        mainHandler.removeCallbacks(watchdogRunnable);
         mainHandler.removeCallbacks(restartListeningRunnable);
-        mainHandler.removeCallbacks(restoreVolumeRunnable);
-        if (savedNotificationVolume >= 0 || savedSystemVolume >= 0) {
-            restoreVolumeRunnable.run();
+        if (speechSafetyRunnable != null) {
+            mainHandler.removeCallbacks(speechSafetyRunnable);
+            speechSafetyRunnable = null;
         }
+        refreshBeepSilence();
         removeConfirm();
         removeReplyBubble();
         if (speechRecognizer != null) {
@@ -536,39 +601,58 @@ public class OverlayService extends Service {
         toast(wasDictation ? "Dictation and mic off" : (wasContinuous ? "Continuous mic off" : "Mic off"));
     }
 
+    private void startWatchdog() {
+        mainHandler.removeCallbacks(watchdogRunnable);
+        mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS);
+    }
+
     private void startListening(boolean announce) {
-        if (!sessionActive || listening || speaking) {
+        if (!isPinnedOrSessionActive()) {
             return;
+        }
+        if (listening || speaking || actionRunning || activeAgentRunner != null) {
+            return;
+        }
+        if (micPinnedOn) {
+            sessionActive = true;
+            continuousListening = true;
         }
         cancelIdleTuck();
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             toast("Microphone permission needed - opening SkyPilot");
             openMainActivity();
-            continuousListening = false;
-            sessionActive = false;
-            setOrbState(JellyOrbView.State.IDLE);
+            listening = false;
+            setOrbState(JellyOrbView.State.ERROR);
+            if (!micPinnedOn) {
+                continuousListening = false;
+                sessionActive = false;
+            }
             return;
         }
         if (speechRecognizer == null) {
             setupSpeech();
         }
-        if (speechRecognizer == null || !SpeechRecognizer.isRecognitionAvailable(this)) {
+        if (speechRecognizer == null) {
             toast("No on-device speech recognizer is available on this device");
-            continuousListening = false;
-            sessionActive = false;
-            setOrbState(JellyOrbView.State.IDLE);
+            listening = false;
+            setOrbState(JellyOrbView.State.ERROR);
+            if (!micPinnedOn) {
+                continuousListening = false;
+                sessionActive = false;
+            }
             return;
         }
         mainHandler.removeCallbacks(restartListeningRunnable);
         listening = true;
+        lastRecognizerEventMs = SystemClock.elapsedRealtime();
         setOrbState(JellyOrbView.State.LISTENING);
         if (announce) {
-            toast(continuousListening ? "Listening continuously..." : "Listening...");
+            toast("Listening continuously...");
         }
-        if ((continuousListening || dictationMode) && !announce) {
-            muteBeepBriefly();
-        }
+        // Mute the start chime and the low-pitched end/timeout "BNUUUU" tone
+        // right before every startListening call while pinned on.
+        refreshBeepSilence();
         try {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -577,8 +661,8 @@ public class OverlayService extends Service {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN");
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
             intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
             speechRecognizer.startListening(intent);
@@ -587,8 +671,10 @@ public class OverlayService extends Service {
             listening = false;
             setOrbState(JellyOrbView.State.ERROR);
             toast("Speech recognition failed to start");
-            if (sessionActive && (continuousListening || dictationMode)) {
-                continueAfterTurn(RESTART_BACKOFF_MS);
+            if (isPinnedOrSessionActive()) {
+                long delay = nextHardErrorBackoff();
+                recreateSpeechRecognizer();
+                continueAfterTurn(delay);
             } else {
                 continuousListening = false;
                 sessionActive = false;
@@ -596,32 +682,48 @@ public class OverlayService extends Service {
         }
     }
 
-    private void muteBeepBriefly() {
-        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am == null) {
+    private boolean isPinnedOrSessionActive() {
+        return micPinnedOn || (sessionActive && (continuousListening || dictationMode));
+    }
+
+    private boolean isVoiceSpeaking() {
+        return speaking || (voiceSpeaker != null && voiceSpeaker.isSpeaking());
+    }
+
+    private long nextHardErrorBackoff() {
+        long delay;
+        if (hardErrorBackoffIndex <= 0) {
+            delay = HARD_BACKOFF_MS_1;
+        } else if (hardErrorBackoffIndex == 1) {
+            delay = HARD_BACKOFF_MS_2;
+        } else {
+            delay = HARD_BACKOFF_MS_3;
+        }
+        if (hardErrorBackoffIndex < 2) {
+            hardErrorBackoffIndex++;
+        }
+        return delay;
+    }
+
+    private void refreshBeepSilence() {
+        if (beepSilencer == null) {
             return;
         }
-        try {
-            if (savedNotificationVolume < 0) {
-                savedNotificationVolume = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION);
-            }
-            if (savedSystemVolume < 0) {
-                savedSystemVolume = am.getStreamVolume(AudioManager.STREAM_SYSTEM);
-            }
-            am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0);
-            am.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0);
-        } catch (Exception e) {
-            Log.w(TAG, "could not mute notification/system beep", e);
-            return;
+        if (micPinnedOn && !isVoiceSpeaking()) {
+            beepSilencer.applySilence();
+        } else {
+            beepSilencer.restoreAllStreams();
         }
-        mainHandler.removeCallbacks(restoreVolumeRunnable);
-        mainHandler.postDelayed(restoreVolumeRunnable, 250L);
     }
 
     private void continueAfterTurn(long delayMs) {
-        if (sessionActive && (continuousListening || dictationMode)) {
+        if (isPinnedOrSessionActive()) {
+            if (micPinnedOn) {
+                sessionActive = true;
+                continuousListening = true;
+            }
             mainHandler.removeCallbacks(restartListeningRunnable);
-            mainHandler.postDelayed(restartListeningRunnable, delayMs);
+            mainHandler.postDelayed(restartListeningRunnable, Math.max(0L, delayMs));
         } else {
             sessionActive = false;
         }
@@ -671,127 +773,237 @@ public class OverlayService extends Service {
     }
 
     private void setupSpeech() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            speechRecognizer = null;
-            return;
+        final int generation = ++recognizerGeneration;
+        SpeechRecognizer created = null;
+        boolean onDevice = false;
+        if (!onDeviceFailedForSession && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            boolean onDeviceAvailable = false;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    onDeviceAvailable = SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
+                } else {
+                    // API 31/32 lack the availability query; attempt creation
+                    // and fall back cleanly if the device has no on-device engine.
+                    onDeviceAvailable = true;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "on-device recognition availability check failed", e);
+            }
+            if (onDeviceAvailable) {
+                try {
+                    created = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+                    onDevice = created != null;
+                } catch (Exception e) {
+                    Log.w(TAG, "on-device speech recognizer unavailable, using standard", e);
+                    created = null;
+                    onDevice = false;
+                }
+            }
         }
-        try {
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
-            speechRecognizer.setRecognitionListener(new RecognitionListener() {
-                @Override
-                public void onReadyForSpeech(android.os.Bundle params) {
+        if (created == null) {
+            try {
+                if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                    speechRecognizer = null;
+                    usingOnDeviceRecognizer = false;
+                    return;
                 }
-
-                @Override
-                public void onBeginningOfSpeech() {
+                created = SpeechRecognizer.createSpeechRecognizer(this);
+                onDevice = false;
+            } catch (Exception e) {
+                Log.w(TAG, "SpeechRecognizer unavailable", e);
+                speechRecognizer = null;
+                usingOnDeviceRecognizer = false;
+                return;
+            }
+        }
+        speechRecognizer = created;
+        usingOnDeviceRecognizer = onDevice;
+        created.setRecognitionListener(new RecognitionListener() {
+            @Override
+            public void onReadyForSpeech(android.os.Bundle params) {
+                if (generation != recognizerGeneration) {
+                    return;
                 }
+                lastRecognizerEventMs = SystemClock.elapsedRealtime();
+            }
 
-                @Override
-                public void onRmsChanged(float rmsdB) {
+            @Override
+            public void onBeginningOfSpeech() {
+                if (generation != recognizerGeneration) {
+                    return;
                 }
+                lastRecognizerEventMs = SystemClock.elapsedRealtime();
+            }
 
-                @Override
-                public void onBufferReceived(byte[] buffer) {
+            @Override
+            public void onRmsChanged(float rmsdB) {
+            }
+
+            @Override
+            public void onBufferReceived(byte[] buffer) {
+            }
+
+            @Override
+            public void onEndOfSpeech() {
+            }
+
+            @Override
+            public void onError(int error) {
+                if (generation != recognizerGeneration) {
+                    return;
                 }
-
-                @Override
-                public void onEndOfSpeech() {
+                lastRecognizerEventMs = SystemClock.elapsedRealtime();
+                if (speaking || !listening || !isPinnedOrSessionActive()) {
+                    return;
                 }
-
-                @Override
-                public void onError(int error) {
-                    if (!sessionActive || speaking || !listening) {
-                        return;
-                    }
-                    listening = false;
-                    boolean continuous = sessionActive && (continuousListening || dictationMode);
-                    boolean recoverable = error == SpeechRecognizer.ERROR_NO_MATCH
-                            || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                            || error == SpeechRecognizer.ERROR_CLIENT
-                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY;
-                    if (recoverable && continuous) {
-                        // Silent always-on restart: stay in LISTENING with no
-                        // ERROR/IDLE flicker and no restart toast.
-                        if (bubble != null && bubble.getState() != JellyOrbView.State.LISTENING) {
+                listening = false;
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    // Only permission loss stops the retry loop, and even then
+                    // micPinnedOn itself is never cleared except by user action.
+                    setOrbState(JellyOrbView.State.ERROR);
+                    toast("Microphone permission needed");
+                    openMainActivity();
+                    mainHandler.removeCallbacks(restartListeningRunnable);
+                    return;
+                }
+                if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                        || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+                    boolean wasOnDevice = usingOnDeviceRecognizer;
+                    onDeviceFailedForSession = true;
+                    if (wasOnDevice) {
+                        recreateSpeechRecognizer();
+                        if (bubble != null
+                                && bubble.getState() != JellyOrbView.State.LISTENING) {
                             setOrbState(JellyOrbView.State.LISTENING);
                         }
-                        continueAfterTurn(RESTART_BACKOFF_MS);
+                        continueAfterTurn(SILENCE_RESTART_MS);
+                        return;
+                    }
+                    long delay = nextHardErrorBackoff();
+                    recreateSpeechRecognizer();
+                    if (bubble != null && bubble.getState() != JellyOrbView.State.LISTENING) {
+                        setOrbState(JellyOrbView.State.LISTENING);
+                    }
+                    continueAfterTurn(delay);
+                    return;
+                }
+                if (error == SpeechRecognizer.ERROR_NO_MATCH
+                        || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                    hardErrorBackoffIndex = 0;
+                    if (isPinnedOrSessionActive()) {
+                        // Silent always-on restart: steady LISTENING state,
+                        // no ERROR/IDLE flicker, no restart toast.
+                        if (bubble != null
+                                && bubble.getState() != JellyOrbView.State.LISTENING) {
+                            setOrbState(JellyOrbView.State.LISTENING);
+                        }
+                        continueAfterTurn(SILENCE_RESTART_MS);
                         return;
                     }
                     setOrbState(JellyOrbView.State.ERROR);
-                    String message;
-                    switch (error) {
-                        case SpeechRecognizer.ERROR_NO_MATCH:
-                        case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                            message = "Didn't catch that";
-                            break;
-                        case SpeechRecognizer.ERROR_CLIENT:
-                            message = "Speech recognizer restarting";
-                            break;
-                        case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                            message = "Speech recognizer busy";
-                            break;
-                        case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                            message = "Microphone permission needed";
-                            openMainActivity();
-                            break;
-                        case SpeechRecognizer.ERROR_AUDIO:
-                            message = "Microphone error";
-                            break;
-                        case SpeechRecognizer.ERROR_NETWORK:
-                        case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
-                            message = "Speech service unavailable offline";
-                            break;
-                        default:
-                            message = "Speech error (" + error + ")";
-                            break;
-                    }
-                    toast(message);
+                    toast("Didn't catch that");
                     continuousListening = false;
                     sessionActive = false;
                     dictationMode = false;
                     mainHandler.removeCallbacks(restartListeningRunnable);
+                    return;
                 }
-
-                @Override
-                public void onResults(android.os.Bundle results) {
-                    if (!sessionActive || speaking || !listening) {
-                        return;
+                // Busy / client / audio / network / server and other hard
+                // errors: cancel + destroy on main thread, recreate recognizer
+                // and restart with a short capped backoff (400 -> 800 -> 1500ms).
+                boolean hardError = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                        || error == SpeechRecognizer.ERROR_CLIENT
+                        || error == SpeechRecognizer.ERROR_AUDIO
+                        || error == SpeechRecognizer.ERROR_NETWORK
+                        || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                        || error == SpeechRecognizer.ERROR_SERVER;
+                if (isPinnedOrSessionActive()) {
+                    long delay = nextHardErrorBackoff();
+                    Log.w(TAG, "speech recognizer error " + error
+                            + (hardError ? " (hard)" : "")
+                            + ", recreating in " + delay + "ms");
+                    recreateSpeechRecognizer();
+                    if (bubble != null && bubble.getState() != JellyOrbView.State.LISTENING) {
+                        setOrbState(JellyOrbView.State.LISTENING);
                     }
-                    listening = false;
-                    ArrayList<String> matches = results == null ? null
-                            : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    String chosen = dictationMode
-                            ? chooseDictationCandidate(matches) : chooseCandidate(matches);
-                    if (chosen == null || chosen.isEmpty()) {
-                        if (continuousListening || dictationMode) {
-                            if (bubble != null
-                                    && bubble.getState() != JellyOrbView.State.LISTENING) {
-                                setOrbState(JellyOrbView.State.LISTENING);
-                            }
-                            continueAfterTurn(RESTART_BACKOFF_MS);
-                        } else {
-                            setOrbState(JellyOrbView.State.ERROR);
-                            toast("Didn't catch that");
-                            continueAfterTurn(RESTART_BACKOFF_MS);
+                    continueAfterTurn(delay);
+                    return;
+                }
+                setOrbState(JellyOrbView.State.ERROR);
+                toast("Speech error (" + error + ")");
+                continuousListening = false;
+                sessionActive = false;
+                dictationMode = false;
+                mainHandler.removeCallbacks(restartListeningRunnable);
+            }
+
+            @Override
+            public void onResults(android.os.Bundle results) {
+                if (generation != recognizerGeneration) {
+                    return;
+                }
+                lastRecognizerEventMs = SystemClock.elapsedRealtime();
+                if (speaking || !listening || !isPinnedOrSessionActive()) {
+                    return;
+                }
+                listening = false;
+                hardErrorBackoffIndex = 0;
+                ArrayList<String> matches = results == null ? null
+                        : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                String chosen = dictationMode
+                        ? chooseDictationCandidate(matches) : chooseCandidate(matches);
+                if (chosen == null || chosen.isEmpty()) {
+                    if (isPinnedOrSessionActive()) {
+                        if (bubble != null
+                                && bubble.getState() != JellyOrbView.State.LISTENING) {
+                            setOrbState(JellyOrbView.State.LISTENING);
                         }
-                        return;
+                        continueAfterTurn(SILENCE_RESTART_MS);
+                    } else {
+                        setOrbState(JellyOrbView.State.ERROR);
+                        toast("Didn't catch that");
+                        continueAfterTurn(SILENCE_RESTART_MS);
                     }
-                    routeUtterance(chosen);
+                    return;
                 }
+                routeUtterance(chosen);
+            }
 
-                @Override
-                public void onPartialResults(android.os.Bundle partialResults) {
-                }
+            @Override
+            public void onPartialResults(android.os.Bundle partialResults) {
+            }
 
-                @Override
-                public void onEvent(int eventType, android.os.Bundle params) {
-                }
-            });
-        } catch (Exception e) {
-            Log.w(TAG, "SpeechRecognizer unavailable", e);
-            speechRecognizer = null;
+            @Override
+            public void onEvent(int eventType, android.os.Bundle params) {
+            }
+        });
+    }
+
+    private void destroySpeechRecognizer() {
+        SpeechRecognizer old = speechRecognizer;
+        speechRecognizer = null;
+        usingOnDeviceRecognizer = false;
+        recognizerGeneration++;
+        listening = false;
+        if (old != null) {
+            try {
+                old.cancel();
+            } catch (Exception ignored) {
+            }
+            try {
+                old.destroy();
+            } catch (Exception ignored) {
+            }
         }
+    }
+
+    private void recreateSpeechRecognizer() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(this::recreateSpeechRecognizer);
+            return;
+        }
+        destroySpeechRecognizer();
+        setupSpeech();
     }
 
     // ---------------------------------------------- hybrid routing + agent
@@ -806,7 +1018,7 @@ public class OverlayService extends Service {
     private void routeUtterance(final String transcript) {
         String trimmed = transcript == null ? "" : transcript.trim();
         if (trimmed.isEmpty()) {
-            continueAfterTurn(RESTART_BACKOFF_MS);
+            continueAfterTurn(SILENCE_RESTART_MS);
             return;
         }
         JSONObject instant = InstantCommands.parse(trimmed);
@@ -821,7 +1033,13 @@ public class OverlayService extends Service {
                 if (dictationMode && handleDictation(trimmed)) {
                     return;
                 }
-                stopListeningSession();
+                // Voice "stop mic"/"band karo" only exits dictation; the hard
+                // pin is cleared solely by orb OFF tap or notification STOP MIC.
+                toast("Dictation off");
+                if (micPinnedOn) {
+                    setOrbState(JellyOrbView.State.LISTENING);
+                }
+                continueAfterTurn(SILENCE_RESTART_MS);
                 return;
             }
             // screenshot, open app, scroll, tap, back/home/recents, read screen:
@@ -872,6 +1090,7 @@ public class OverlayService extends Service {
         mainHandler.removeCallbacks(restartListeningRunnable);
         listening = false;
         speaking = false;
+        actionRunning = false;
         if (speechRecognizer != null) {
             try {
                 speechRecognizer.cancel();
@@ -882,7 +1101,7 @@ public class OverlayService extends Service {
         AgentRunner runner = new AgentRunner(this, goal, new AgentRunner.Listener() {
             @Override
             public void onThinking(int step, int maxSteps) {
-                if (sessionActive && activeAgentRunner != null) {
+                if (isPinnedOrSessionActive() && activeAgentRunner != null) {
                     setOrbState(JellyOrbView.State.THINKING);
                 }
             }
@@ -891,7 +1110,7 @@ public class OverlayService extends Service {
             public void onNeedsConfirmation(final String action, final String text,
                                             final String reason, final int x, final int y,
                                             final AgentRunner.ConfirmationCallback callback) {
-                if (!sessionActive) {
+                if (!isPinnedOrSessionActive()) {
                     callback.onResult(false);
                     return;
                 }
@@ -906,20 +1125,22 @@ public class OverlayService extends Service {
 
             @Override
             public void onFinished(String reply) {
-                if (!sessionActive) {
+                if (!isPinnedOrSessionActive()) {
                     return;
                 }
                 activeAgentRunner = null;
+                actionRunning = false;
                 setOrbState(JellyOrbView.State.DONE);
                 speakReplyAndContinue(reply);
             }
 
             @Override
             public void onError(String error) {
-                if (!sessionActive) {
+                if (!isPinnedOrSessionActive()) {
                     return;
                 }
                 activeAgentRunner = null;
+                actionRunning = false;
                 setOrbState(JellyOrbView.State.ERROR);
                 toast("SkyPilot: " + error);
                 continueAfterTurn(RESTART_BACKOFF_MS);
@@ -945,6 +1166,7 @@ public class OverlayService extends Service {
     private void sendVoice(final String text) {
         toast("Heard: " + text);
         setOrbState(JellyOrbView.State.THINKING);
+        actionRunning = true;
         new Thread(() -> {
             JSONObject resp;
             try {
@@ -976,7 +1198,8 @@ public class OverlayService extends Service {
             final JSONObject finalDirect = direct;
             final String finalDirectError = directError;
             mainHandler.post(() -> {
-                if (!sessionActive) {
+                actionRunning = false;
+                if (!isPinnedOrSessionActive()) {
                     return;
                 }
                 if (finalDirect != null) {
@@ -1034,6 +1257,7 @@ public class OverlayService extends Service {
         }
         toast("Typing: " + SafetyGate.shortText(text));
         setOrbState(JellyOrbView.State.THINKING);
+        actionRunning = true;
         new Thread(() -> {
             JSONObject resp;
             try {
@@ -1048,7 +1272,8 @@ public class OverlayService extends Service {
             }
             final JSONObject finalResp = resp;
             mainHandler.post(() -> {
-                if (!sessionActive) {
+                actionRunning = false;
+                if (!isPinnedOrSessionActive()) {
                     return;
                 }
                 if (finalResp == null) {
@@ -1104,6 +1329,7 @@ public class OverlayService extends Service {
         final String finalAction = action;
         final JSONObject finalParams = params;
         final String finalReply = reply;
+        actionRunning = true;
         new Thread(() -> {
             JSONObject resp;
             try {
@@ -1122,7 +1348,8 @@ public class OverlayService extends Service {
             }
             final JSONObject finalResp = resp;
             mainHandler.post(() -> {
-                if (!sessionActive) {
+                actionRunning = false;
+                if (!isPinnedOrSessionActive()) {
                     return;
                 }
                 if (finalResp == null) {
@@ -1279,7 +1506,8 @@ public class OverlayService extends Service {
     private void speakReplyAndContinue(final String text, final boolean showBubble) {
         final String reply = text == null ? "" : text.trim();
         if (reply.isEmpty()) {
-            continueAfterTurn(RESTART_BACKOFF_MS);
+            refreshBeepSilence();
+            continueAfterTurn(SILENCE_RESTART_MS);
             return;
         }
         if (showBubble) {
@@ -1289,15 +1517,28 @@ public class OverlayService extends Service {
         mainHandler.removeCallbacks(restartListeningRunnable);
         listening = false;
         speaking = true;
+        final int sequence = ++speechSequence;
+        if (speechSafetyRunnable != null) {
+            mainHandler.removeCallbacks(speechSafetyRunnable);
+            speechSafetyRunnable = null;
+        }
         if (speechRecognizer != null) {
             try {
                 speechRecognizer.cancel();
             } catch (Exception ignored) {
             }
         }
+        // Restore STREAM_MUSIC and all other silenced streams immediately
+        // BEFORE VoiceSpeaker speaks any reply.
+        refreshBeepSilence();
         if (!Prefs.isVoiceRepliesEnabled(this) || voiceSpeaker == null) {
             speaking = false;
-            if (sessionActive && (continuousListening || dictationMode)) {
+            refreshBeepSilence();
+            if (isPinnedOrSessionActive()) {
+                if (micPinnedOn) {
+                    sessionActive = true;
+                    continuousListening = true;
+                }
                 if (bubble != null) {
                     setOrbState(JellyOrbView.State.LISTENING);
                 }
@@ -1308,22 +1549,45 @@ public class OverlayService extends Service {
             }
             return;
         }
-        voiceSpeaker.speak(reply, () -> {
-            speaking = false;
-            if (!sessionActive) {
-                setOrbState(JellyOrbView.State.IDLE);
+        final boolean[] finished = {false};
+        final Runnable finishSpeaking = () -> {
+            if (finished[0] || sequence != speechSequence) {
                 return;
             }
-            if (continuousListening || dictationMode) {
+            finished[0] = true;
+            if (speechSafetyRunnable != null) {
+                mainHandler.removeCallbacks(speechSafetyRunnable);
+                speechSafetyRunnable = null;
+            }
+            speaking = false;
+            // Re-apply silence right after VoiceSpeaker finishes and before
+            // listening resumes so the recognizer's end/timeout beep is muted.
+            refreshBeepSilence();
+            if (isPinnedOrSessionActive()) {
+                if (micPinnedOn) {
+                    sessionActive = true;
+                    continuousListening = true;
+                }
                 if (bubble != null) {
                     setOrbState(JellyOrbView.State.LISTENING);
                 }
                 continueAfterTurn(450L);
             } else {
                 setOrbState(JellyOrbView.State.IDLE);
-                continueAfterTurn(RESTART_BACKOFF_MS);
             }
-        });
+        };
+        speechSafetyRunnable = () -> {
+            if (finished[0] || sequence != speechSequence) {
+                return;
+            }
+            Log.w(TAG, "VoiceSpeaker safety timeout, resuming mic");
+            if (voiceSpeaker != null) {
+                voiceSpeaker.stop();
+            }
+            finishSpeaking.run();
+        };
+        mainHandler.postDelayed(speechSafetyRunnable, SPEECH_SAFETY_TIMEOUT_MS);
+        voiceSpeaker.speak(reply, finishSpeaking);
     }
 
     private void showReplyBubble(final String text) {
@@ -1416,7 +1680,7 @@ public class OverlayService extends Service {
         if (tucked || bubble == null || bubbleParams == null) {
             return;
         }
-        if (listening || speaking || sessionActive || confirmPanel != null) {
+        if (listening || speaking || sessionActive || micPinnedOn || confirmPanel != null) {
             return;
         }
         if (bubble.getState() != JellyOrbView.State.IDLE) {
@@ -1603,7 +1867,7 @@ public class OverlayService extends Service {
                              final int x, final int y, final Runnable onConfirm,
                              final Runnable onCancel) {
         mainHandler.post(() -> {
-            if (!sessionActive) {
+            if (!isPinnedOrSessionActive()) {
                 if (onCancel != null) {
                     onCancel.run();
                 }
@@ -1698,6 +1962,7 @@ public class OverlayService extends Service {
 
     private void executeConfirmed(final String action, final String text, final int x, final int y) {
         setOrbState(JellyOrbView.State.THINKING);
+        actionRunning = true;
         new Thread(() -> {
             JSONObject resp;
             try {
@@ -1716,7 +1981,8 @@ public class OverlayService extends Service {
             }
             final JSONObject finalResp = resp;
             mainHandler.post(() -> {
-                if (!sessionActive) {
+                actionRunning = false;
+                if (!isPinnedOrSessionActive()) {
                     return;
                 }
                 if (finalResp == null) {
@@ -1736,6 +2002,147 @@ public class OverlayService extends Service {
                 }
             });
         }, "freefall-confirm").start();
+    }
+
+    /**
+     * Silences the Google SpeechRecognizer start chime and the low-pitched
+     * end/timeout "BNUUUU" tone by muting STREAM_NOTIFICATION, STREAM_SYSTEM
+     * and (when no other media is playing) STREAM_MUSIC while the mic is pinned
+     * on. Originally muted streams are always preserved; STREAM_MUSIC is
+     * restored before voice replies and when the user starts media playback.
+     */
+    private final class RecognizerBeepSilencer {
+        private final AudioManager audioManager;
+        private final StreamState musicState = new StreamState();
+        private final StreamState notificationState = new StreamState();
+        private final StreamState systemState = new StreamState();
+        private boolean callbackRegistered = false;
+
+        private final AudioManager.AudioPlaybackCallback playbackCallback =
+                new AudioManager.AudioPlaybackCallback() {
+                    @Override
+                    public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> configs) {
+                        mainHandler.post(() -> {
+                            if (micPinnedOn && !isVoiceSpeaking()) {
+                                applySilence();
+                            }
+                        });
+                    }
+                };
+
+        RecognizerBeepSilencer() {
+            audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        }
+
+        void applySilence() {
+            if (audioManager == null) {
+                return;
+            }
+            notificationState.mute(audioManager, AudioManager.STREAM_NOTIFICATION);
+            systemState.mute(audioManager, AudioManager.STREAM_SYSTEM);
+            try {
+                if (!audioManager.isMusicActive()) {
+                    musicState.mute(audioManager, AudioManager.STREAM_MUSIC);
+                } else {
+                    // The user started YouTube/music while mic is pinned on:
+                    // immediately restore STREAM_MUSIC for their media unless
+                    // they had muted it themselves.
+                    musicState.restore(audioManager, AudioManager.STREAM_MUSIC);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "could not check music playback state", e);
+            }
+            registerPlaybackCallback();
+        }
+
+        void restoreAllStreams() {
+            musicState.restore(audioManager, AudioManager.STREAM_MUSIC);
+            notificationState.restore(audioManager, AudioManager.STREAM_NOTIFICATION);
+            systemState.restore(audioManager, AudioManager.STREAM_SYSTEM);
+            unregisterPlaybackCallback();
+        }
+
+        void release() {
+            restoreAllStreams();
+            musicState.clear();
+            notificationState.clear();
+            systemState.clear();
+        }
+
+        private void registerPlaybackCallback() {
+            if (callbackRegistered || audioManager == null
+                    || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                return;
+            }
+            try {
+                audioManager.registerAudioPlaybackCallback(playbackCallback, mainHandler);
+                callbackRegistered = true;
+            } catch (Exception e) {
+                Log.w(TAG, "could not register audio playback callback", e);
+            }
+        }
+
+        private void unregisterPlaybackCallback() {
+            if (!callbackRegistered || audioManager == null) {
+                callbackRegistered = false;
+                return;
+            }
+            try {
+                audioManager.unregisterAudioPlaybackCallback(playbackCallback);
+            } catch (Exception ignored) {
+            }
+            callbackRegistered = false;
+        }
+    }
+
+    private static final class StreamState {
+        private int savedVolume = -1;
+        private boolean originallyMuted = false;
+        private boolean modified = false;
+
+        void mute(AudioManager am, int stream) {
+            if (am == null) {
+                return;
+            }
+            try {
+                if (savedVolume < 0) {
+                    int volume = am.getStreamVolume(stream);
+                    boolean muted = volume <= 0;
+                    try {
+                        muted = muted || am.isStreamMute(stream);
+                    } catch (Exception ignored) {
+                    }
+                    savedVolume = Math.max(0, volume);
+                    originallyMuted = muted;
+                }
+                if (!originallyMuted) {
+                    int current = am.getStreamVolume(stream);
+                    if (current != 0) {
+                        am.setStreamVolume(stream, 0, 0);
+                    }
+                    modified = true;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "could not mute audio stream " + stream, e);
+            }
+        }
+
+        void restore(AudioManager am, int stream) {
+            try {
+                if (am != null && modified && !originallyMuted && savedVolume > 0) {
+                    am.setStreamVolume(stream, savedVolume, 0);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "could not restore audio stream " + stream, e);
+            }
+            clear();
+        }
+
+        void clear() {
+            savedVolume = -1;
+            originallyMuted = false;
+            modified = false;
+        }
     }
 
     private void openMainActivity() {

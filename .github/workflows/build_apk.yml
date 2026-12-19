@@ -94,43 +94,42 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: freefall-mobile-v0.6.0-debug-apk
+          name: freefall-mobile-v0.6.1-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Rename APK for release
         if: github.event_name != 'pull_request'
-        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.6.0-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.6.1-debug.apk
 
       - name: Publish GitHub Release with APK
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.6.0
-          name: Freefall-Mobile v0.6.0
+          tag_name: v0.6.1
+          name: Freefall-Mobile v0.6.1
           body: |
-            Freefall-Mobile v0.6.0 debug APK built by GitHub Actions.
+            Freefall-Mobile v0.6.1 debug APK built by GitHub Actions.
 
-            - Smart dual-mode Gemini brain (gemini-3.5-flash-lite, Key 1 -> Key 2 failover):
-              answers questions in natural Hindi/Hinglish spoken "reply" + phone actions
-            - Optional resized JPEG screenshot attached for screen questions
-              ("ye kya hai", "screen", "photo", "image", "dekho", "explain")
-            - Built-in Screen Capture via AccessibilityService.takeScreenshot on Android 11+
-              (no MediaProjection popup, no root; text-only fallback on older Android)
+            - Bulletproof always-on pinned mic: tap the orb once and the mic stays pinned ON
+              across app switches, silence, speech errors, TTS replies, actions and auto-hide
+              edge peek until the orb is tapped OFF or notification STOP MIC is tapped
+            - Android 14/15/16 FGS microphone compliance: FOREGROUND_SERVICE_MICROPHONE
+              permission, microphone foregroundServiceType, and typed startForeground fallback
+            - Hard micPinnedOn lock + 4s main-thread watchdog (12s stale recognizer reset),
+              150ms silence/no-match restarts, and capped 400/800/1500ms hard-error recovery
+            - Prefer on-device SpeechRecognizer (API 31+) with seamless standard fallback
+            - Complete recognizer beep silence: RecognizerBeepSilencer mutes the start chime
+              and low-pitched end/timeout "BNUUUU" tone, restores music before TTS replies,
+              and unmutes music immediately when the user plays media
+            - Longer 8000ms silence extras reduce recognizer cycling in natural pauses
+            - Smart dual-mode Gemini brain (gemini-3.5-flash-lite, Key 1 -> Key 2 failover),
+              instant commands, dictation, screenshot, and Skydive-style multi-step agent loop
             - Spoken replies with Gemini TTS (gemini-2.5-flash-preview-tts, Aoede, 24kHz PCM
-              via AudioTrack) and instant Android TextToSpeech hi-IN/en-IN fallback
-            - SpeechRecognizer pauses while speaking and resumes continuous listening cleanly
-            - Dismissible translucent reply bubble near the orb (~6 seconds)
-            - Auto-hide edge peek: after 5s IDLE the orb tucks into a 12dp 35% alpha edge tab;
-              tapping the tab slides the orb back out and starts listening
-            - Seamless always-on hybrid mic: tap orb once for active continuous listening;
-              instant commands always win, focused text fields auto-append speech at cursor,
-              everything else goes to the multi-step agent loop
-            - Instant `screenshot` command via GLOBAL_ACTION_TAKE_SCREENSHOT (Android 9+)
-            - Skydive-style multi-step autonomous agent loop (max 6 steps, 1200ms settle,
-              Gemini vision planning, SafetyGate pause/confirm, spoken final reply)
+              via AudioTrack) and instant Android TextToSpeech hi-IN/en-IN fallback, with a
+              15s safety fallback that always resumes pinned listening
             - Auto-hide edge peek, VoiceSpeaker and Sections 1-5 UI preserved
 
             Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions inside the app.
-          files: freefall-mobile-v0.6.0-debug.apk
+          files: freefall-mobile-v0.6.1-debug.apk
           make_latest: true

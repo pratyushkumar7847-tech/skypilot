@@ -1,4 +1,4 @@
-# SkyPilot v0.6.0
+# SkyPilot v0.6.1
 
 A plain-Java Android screen-control agent with a floating microphone bubble and a
 Termux "brain bridge" — **no Wi-Fi, no ADB, no Wireless Debugging and no root
@@ -8,14 +8,21 @@ own loopback interface (`127.0.0.1`).
 Built as a lean follow-up to [Freefall](https://github.com/walidboulanouar/freefall)
 and the v0.1 ADB-only MCP server.
 
-**v0.6.0 additions:** seamless always-on hybrid mic routing (tap once for an active session
-until tapped again or notification `STOP MIC`; orb stays steady in `LISTENING` during silent
-continuous restarts; instant commands always win; focused text fields auto-append speech at
-the cursor with clipboard fallback; questions and multi-step requests go to the agent loop),
-instant `screenshot` command via `GLOBAL_ACTION_TAKE_SCREENSHOT` (Android 9+), and a
-Skydive-style multi-step autonomous agent loop (`AgentRunner.java`, max 6 steps, 1200ms settle
-after UI actions, Gemini `gemini-3.5-flash-lite` Key 1 -> Key 2 failover with screen elements
-and vision screenshots, SafetyGate pause/confirm, spoken final reply).
+**v0.6.1 additions:** bulletproof always-on pinned mic (`micPinnedOn` hard lock cleared only
+by the orb OFF tap, notification `STOP MIC`, or `onDestroy()`) with a 4s main-thread watchdog
+that force-recreates a stalled recognizer after 12s, Android 14/15/16 foreground microphone
+service compliance (`FOREGROUND_SERVICE_MICROPHONE`, `microphone` FGS type, typed
+`startForeground` with fallback), 150ms silence/no-match restarts, capped 400/800/1500ms
+hard-error recovery, API 31+ on-device `SpeechRecognizer` preference with seamless standard
+fallback, and a `RecognizerBeepSilencer` that completely eliminates the Google
+SpeechRecognizer start chime and low-pitched end/timeout "BNUUUU" tone while restoring music
+before TTS replies and whenever the user starts playing media. Also retains the v0.6 seamless
+always-on hybrid mic routing (instant commands always win; focused text fields auto-append
+speech at the cursor with clipboard fallback; questions and multi-step requests go to the
+agent loop), instant `screenshot` command via `GLOBAL_ACTION_TAKE_SCREENSHOT` (Android 9+),
+and the Skydive-style multi-step autonomous agent loop (`AgentRunner.java`, max 6 steps,
+1200ms settle after UI actions, Gemini `gemini-3.5-flash-lite` Key 1 -> Key 2 failover with
+screen elements and vision screenshots, SafetyGate pause/confirm, spoken final reply).
 
 **Earlier features retained:** smart dual-mode Gemini brain that answers questions in natural
 Hindi/Hinglish spoken `reply`, resized JPEG screenshot vision attachment via
@@ -26,7 +33,7 @@ reply bubble, and auto-hide edge peek after 5s IDLE into a 12dp 35%-alpha edge t
 
 ---
 
-## What is in v0.6.0
+## What is in v0.6.1
 
 | Piece | File | Purpose |
 | --- | --- | --- |
@@ -42,13 +49,13 @@ reply bubble, and auto-hide edge peek after 5s IDLE into a 12dp 35%-alpha edge t
 | Setup screen | `app/src/main/java/com/freefall/mobile/MainActivity.java` | Permission buttons, bubble start/stop, dry-run switch, agent health check, and appended API Keys & Continuous Mic section (with voice replies toggle). |
 | MCP server | `android_mcp.py` | Zero-dependency MCP stdio server exposing the phone actions (HTTP transport, replaces the v0.1 ADB server). |
 | Termux brain bridge | `brain_bridge.py` | Instant commands + 3-tier failover (primary MCP -> `GEMINI_API_KEY_1` -> `GEMINI_API_KEY_2` on 429/quota). |
-| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.6.0` Release. |
+| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.6.1` Release. |
 
 ## Quick start
 
 ### 1. Install the APK
 
-Download `freefall-mobile-v0.6.0-debug.apk` from the repository's
+Download `freefall-mobile-v0.6.1-debug.apk` from the repository's
 **Releases** page (or from the **Actions** run artifacts). Open it on the phone
 and allow "Install unknown apps" for your browser/file manager.
 
@@ -76,8 +83,11 @@ Tap **Check local agent** in the app; it should report
   box is focused.
 - Indian-English/Hinglish aliases are recognized too: `tab Settings`,
   `top Subscribe`, `niche`, `upar`, `wapas`, `likho hello`, etc.
-- Silence/restart errors keep the orb steadily in `LISTENING` with the restart
-  beep muted, pausing only while TTS is speaking or an action is running.
+- Silence/restart errors keep the orb steadily in `LISTENING` and restart after 150ms, with
+  the start chime and end/timeout "BNUUUU" tone silenced across all streams; the 4s watchdog
+  self-heals a stalled recognizer, and the mic stays pinned ON until the orb OFF tap or
+  notification `STOP MIC` is tapped. TTS replies restore music, re-apply silence after
+  speaking, and always resume listening (15s safety fallback included).
 - When an editable text field is focused and the phrase is not a question or
   multi-step request, speech is appended cleanly at the cursor (with clipboard
   fallback) without manually saying "type" or "stop typing". Questions
@@ -150,7 +160,7 @@ Binds only to `127.0.0.1:8765`.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Open status check: `{"ok":true,"version":"0.6.0","accessibility":true,"dry_run":false}` |
+| `GET` | `/health` | Open status check: `{"ok":true,"version":"0.6.1","accessibility":true,"dry_run":false}` |
 | `GET` | `/screen` | Bearer token required. Same as `read_screen`: visible labels, bounds, centers, clickable/editable flags. |
 | `GET` | `/voice?since=<ts>` | Bearer token required. Poll the last queued non-instant voice transcript. |
 | `POST` | `/command` | Bearer token required. Run an action (JSON body). |
@@ -266,7 +276,7 @@ and runs whatever non-instant phrases were spoken.
 
 ## MCP server (`android_mcp.py`)
 
-Zero-dependency MCP stdio server (v0.6.0, HTTP transport to the app):
+Zero-dependency MCP stdio server (v0.6.1, HTTP transport to the app):
 
 ```bash
 python3 ~/freefall-mobile/android_mcp.py            # MCP stdio server
@@ -298,9 +308,9 @@ so builds are small and fast.
 
 1. Python syntax + instant-command/safety smoke test.
 2. Debug APK build on `ubuntu-latest` with JDK 17 and the Android SDK.
-3. Uploads artifact `freefall-mobile-v0.6.0-debug-apk`.
-4. On `main` / manual runs, publishes `freefall-mobile-v0.6.0-debug.apk` to the
-   **v0.6.0** GitHub Release for direct public download.
+3. Uploads artifact `freefall-mobile-v0.6.1-debug-apk`.
+4. On `main` / manual runs, publishes `freefall-mobile-v0.6.1-debug.apk` to the
+   **v0.6.1** GitHub Release for direct public download.
 
 ## Repository layout
 
@@ -309,7 +319,7 @@ freefall-mobile/
 ├── .github/workflows/build_apk.yml
 ├── .env.example            # committed template (no secrets)
 ├── .gitignore              # ignores .env, build outputs, APKs
-├── android_mcp.py          # MCP stdio server v0.6.0 (HTTP transport)
+├── android_mcp.py          # MCP stdio server v0.6.1 (HTTP transport)
 ├── brain_bridge.py         # Termux bridge: instant + 3-tier failover
 ├── tests/test_smoke.py     # Zero-dependency Python smoke tests
 ├── app/

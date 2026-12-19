@@ -50,6 +50,7 @@ public final class VoiceSpeaker {
 
     private int generation = 0;
     private volatile boolean released = false;
+    private volatile boolean speaking = false;
     private AudioTrack track;
 
     private TextToSpeech tts;
@@ -84,6 +85,7 @@ public final class VoiceSpeaker {
             return;
         }
         final int token = beginRequest();
+        speaking = true;
         try {
             Thread worker = new Thread(() -> {
                 byte[] pcm = null;
@@ -116,11 +118,17 @@ public final class VoiceSpeaker {
         }
     }
 
+    /** True while an utterance is being fetched or spoken. */
+    public boolean isSpeaking() {
+        return speaking && !released;
+    }
+
     /** Cancels current speech and suppresses its completion callback. */
     public void stop() {
         AudioTrack oldTrack;
         synchronized (lock) {
             generation++;
+            speaking = false;
             oldTrack = track;
             track = null;
             activeTtsToken = -1;
@@ -194,12 +202,12 @@ public final class VoiceSpeaker {
     }
 
     private void notifyDone(final int token, final Runnable onDone) {
-        if (onDone == null) {
-            return;
-        }
         mainHandler.post(() -> {
             if (isCurrent(token)) {
-                onDone.run();
+                speaking = false;
+                if (onDone != null) {
+                    onDone.run();
+                }
             }
         });
     }
