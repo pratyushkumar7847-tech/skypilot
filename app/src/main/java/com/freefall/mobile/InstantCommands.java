@@ -8,7 +8,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Freefall-style instant commands: a small English grammar resolved locally in
+ * SkyPilot-style instant commands: a small English grammar resolved locally in
  * well under a millisecond, before any model or network call.
  *
  * Supported: read screen, scroll down/up, back, home, recents,

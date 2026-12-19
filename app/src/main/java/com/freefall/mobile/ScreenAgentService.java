@@ -40,7 +40,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Freefall-Mobile screen agent.
+ * SkyPilot-Mobile screen agent.
  *
  * An AccessibilityService that exposes a small agent API on loopback HTTP
  * (127.0.0.1:8765) - no Wi-Fi, no ADB, no root, no Wireless Debugging:
@@ -57,7 +57,7 @@ import java.util.concurrent.TimeUnit;
  * {"dry_run": true} reports what would happen without touching the screen.
  */
 public class ScreenAgentService extends AccessibilityService {
-    private static final String TAG = "FreefallAgent";
+    private static final String TAG = "SkyPilotAgent";
     public static final int PORT = 8765;
     private static final int MAX_ELEMENTS = 120;
     private static final int MAX_BODY_BYTES = 65536;

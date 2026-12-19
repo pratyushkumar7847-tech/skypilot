@@ -5,7 +5,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Confirmation gate modelled on Freefall's safety/gate.py:
+ * Confirmation gate modelled on SkyPilot's safety/gate.py:
  * read-only actions run freely; actions that can pay, send, delete, uninstall
  * or enter credentials require an explicit confirmation ({"confirm": true}).
  * Dry-run is handled by the caller and never performs the action.

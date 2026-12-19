@@ -22,7 +22,7 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 /**
- * Freefall-Mobile v0.2.0 setup screen.
+ * SkyPilot-Mobile v0.2.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the floating mic bubble.
@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView title = new TextView(this);
-        title.setText("Freefall Mobile");
+        title.setText("SkyPilot");
         title.setTextSize(26);
         title.setTextColor(0xFF0F172A);
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
             }
         });
         TextView accHint = new TextView(this);
-        accHint.setText("In Accessibility, choose Installed apps \u2192 Freefall Screen Agent and turn it on. "
+        accHint.setText("In Accessibility, choose Installed apps \u2192 SkyPilot Screen Agent and turn it on. "
                 + "This enables the local agent on 127.0.0.1:8765.");
         accHint.setTextSize(13);
         accHint.setTextColor(0xFF64748B);
@@ -314,7 +314,7 @@ public class MainActivity extends Activity {
                         : "\u2717 Agent responded with an error: " + health.optString("error", "unknown");
             } catch (Exception e) {
                 text = "\u2717 Agent offline. Enable the Accessibility service "
-                        + "\u201cFreefall Screen Agent\u201d, then check again.";
+                        + "\u201cSkyPilot Screen Agent\u201d, then check again.";
             }
             final String finalText = text;
             runOnUiThread(() -> agentView.setText(finalText));

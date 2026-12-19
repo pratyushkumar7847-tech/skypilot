@@ -48,7 +48,7 @@ import java.util.Locale;
  * a confirm/cancel overlay on the phone, never silently acting.
  */
 public class OverlayService extends Service {
-    private static final String TAG = "FreefallOverlay";
+    private static final String TAG = "SkyPilotOverlay";
     private static final String CHANNEL_ID = "freefall_overlay";
     private static final int NOTIFICATION_ID = 1001;
     private static final int REQ_RECORD_AUDIO = 11;
@@ -135,8 +135,8 @@ public class OverlayService extends Service {
                 return;
             }
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID, "Freefall floating mic", NotificationManager.IMPORTANCE_LOW);
-            channel.setDescription("Keeps the Freefall mic bubble ready for voice commands.");
+                    CHANNEL_ID, "SkyPilot floating mic", NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("Keeps the SkyPilot mic bubble ready for voice commands.");
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
@@ -154,7 +154,7 @@ public class OverlayService extends Service {
                 : new Notification.Builder(this);
         Notification notification = builder
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle("Freefall Mobile")
+                .setContentTitle("SkyPilot")
                 .setContentText("Tap the side bubble to talk")
                 .setContentIntent(pi)
                 .setOngoing(true)
@@ -201,7 +201,7 @@ public class OverlayService extends Service {
         FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(iconSize, iconSize);
         iconLp.gravity = Gravity.CENTER;
         bubble.addView(icon, iconLp);
-        bubble.setContentDescription("Freefall voice mic. Tap to speak.");
+        bubble.setContentDescription("SkyPilot voice mic. Tap to speak.");
 
         int type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         bubbleParams = new WindowManager.LayoutParams(
@@ -269,7 +269,7 @@ public class OverlayService extends Service {
         } catch (Exception e) {
             Log.e(TAG, "cannot add bubble (overlay permission?)", e);
             bubble = null;
-            toast("Overlay permission missing - open Freefall Mobile");
+            toast("Overlay permission missing - open SkyPilot");
         }
     }
 
@@ -293,7 +293,7 @@ public class OverlayService extends Service {
         }
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
-            toast("Microphone permission needed - opening Freefall Mobile");
+            toast("Microphone permission needed - opening SkyPilot");
             openMainActivity();
             return;
         }
@@ -434,7 +434,7 @@ public class OverlayService extends Service {
 
     private void handleVoiceResponse(String transcript, JSONObject resp) {
         if (resp == null) {
-            toast("Screen Agent not reachable - enable Freefall Screen Agent in Accessibility");
+            toast("Screen Agent not reachable - enable SkyPilot Screen Agent in Accessibility");
             return;
         }
         if (resp.optBoolean("needs_confirmation", false)) {
@@ -459,7 +459,7 @@ public class OverlayService extends Service {
             return;
         }
         String error = resp.optString("error", "command failed");
-        toast("Freefall: " + error);
+        toast("SkyPilot: " + error);
     }
 
     private void showConfirm(final String action, final String text, String reason,
@@ -484,7 +484,7 @@ public class OverlayService extends Service {
             box.addView(title);
 
             TextView msg = new TextView(this);
-            msg.setText("Freefall wants to run a risky action:\n\n" + reason
+            msg.setText("SkyPilot wants to run a risky action:\n\n" + reason
                     + "\n\nAction: " + action + "\nTarget: " + SafetyGate.shortText(text)
                     + "\n\nOnly confirm if you asked for this.");
             msg.setTextColor(0xFF374151);

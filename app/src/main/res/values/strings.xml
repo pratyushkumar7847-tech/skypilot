@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">SkyPilot</string>
     <string name="accessibility_label">SkyPilot Screen Agent</string>
-    <string name="accessibility_description">Lets Freefall read the visible screen and perform taps, scrolling and text entry on your behalf. Freefall asks before risky actions such as paying, sending, deleting or entering a password.</string>
+    <string name="accessibility_description">Lets SkyPilot read the visible screen and perform taps, scrolling and text entry on your behalf. SkyPilot asks before risky actions such as paying, sending, deleting or entering a password.</string>
 </resources>
