@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.6.1: Zero-dependency Android Screen-Control MCP Server.
+"""Freefall-Mobile v0.6.2: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
 Freefall-Mobile Android app's own loopback agent on http://127.0.0.1:8765, so
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -57,8 +57,9 @@ def read_token_from_env(path: Optional[Path] = None) -> str:
 
 
 ACTIONS = (
-    "read_screen", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-    "back", "home", "recents", "type_text", "open_app", "screenshot",
+    "read_screen", "tap_text", "tap_xy", "long_press", "scroll_down", "scroll_up",
+    "back", "home", "recents", "type_text", "press_enter", "submit_search",
+    "wait", "open_app", "screenshot",
 )
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
@@ -308,6 +309,9 @@ TOOLS: List[Dict[str, Any]] = [
      "inputSchema": _schema({"text": {"type": "string"}, **_DRY}, ["text"])},
     {"name": "tap_xy", "description": "Tap screen pixel (x, y). Safety gate asks for risky targets when known.",
      "inputSchema": _schema({"x": {"type": "integer"}, "y": {"type": "integer"}, **_DRY}, ["x", "y"])},
+    {"name": "long_press", "description": "Long-press screen pixel (x, y) for 450-2000ms.",
+     "inputSchema": _schema({"x": {"type": "integer"}, "y": {"type": "integer"},
+                             "duration_ms": {"type": "integer", "default": 700}, **_DRY}, ["x", "y"])},
     {"name": "scroll_down", "description": "Scroll the screen down (swipe up).", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
     {"name": "scroll_up", "description": "Scroll the screen up (swipe down).", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
     {"name": "back", "description": "Press Android Back.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
@@ -315,6 +319,13 @@ TOOLS: List[Dict[str, Any]] = [
     {"name": "recents", "description": "Open the recent-apps overview.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
     {"name": "type_text", "description": "Type text into the focused/editable field (appends at cursor). Safety gate asks for risky text.",
      "inputSchema": _schema({"text": {"type": "string"}, **_DRY}, ["text"])},
+    {"name": "press_enter", "description": "Press keyboard Enter/Search on the focused field or click a visible Search/Go button.",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"], "confirm": _DRY["confirm"]})},
+    {"name": "submit_search", "description": "Submit a search field via IME Search/Enter or visible Search/Go button.",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"], "confirm": _DRY["confirm"]})},
+    {"name": "wait", "description": "Wait for loading/animation settle time (ms clamped 500..4000).",
+     "inputSchema": _schema({"ms": {"type": "integer", "default": 1000},
+                             "dry_run": _DRY["dry_run"]})},
     {"name": "open_app", "description": "Launch an installed app by name (case-insensitive fuzzy match, e.g. 'open Chrome').",
      "inputSchema": _schema({"app": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["app"])},
     {"name": "instant_cmd", "description": "Freefall-style instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen').",
@@ -340,6 +351,17 @@ def call_tool(base_url: str, name: str, args: Dict[str, Any], token: str = "") -
         return agent_command(base_url, "tap_xy", dry_run=dry, confirm=confirm,
                              params={"x": int(args.get("x", 0)), "y": int(args.get("y", 0))},
                              token=token)
+    if name == "long_press":
+        return agent_command(base_url, "long_press", dry_run=dry, confirm=confirm,
+                             params={"x": int(args.get("x", 0)), "y": int(args.get("y", 0)),
+                                     "duration_ms": int(args.get("duration_ms", 700))},
+                             token=token)
+    if name in ("press_enter", "submit_search"):
+        return agent_command(base_url, name, dry_run=dry, confirm=confirm, token=token)
+    if name == "wait":
+        ms = max(500, min(4000, int(args.get("ms", 1000))))
+        return agent_command(base_url, "wait", dry_run=bool(args.get("dry_run", False)),
+                             confirm=confirm, params={"ms": ms}, token=token)
     if name in ("scroll_down", "scroll_up", "back", "home", "recents"):
         return agent_command(base_url, name, dry_run=dry, confirm=confirm, token=token)
     if name == "type_text":
@@ -415,7 +437,7 @@ def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dic
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.6.1 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.6.2 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
     parser.add_argument("--token", default=None,
                         help="bearer token (default: SKY_PILOT_TOKEN from .env)")

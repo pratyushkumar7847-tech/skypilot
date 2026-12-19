@@ -94,42 +94,44 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: freefall-mobile-v0.6.1-debug-apk
+          name: freefall-mobile-v0.6.2-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Rename APK for release
         if: github.event_name != 'pull_request'
-        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.6.1-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.6.2-debug.apk
 
       - name: Publish GitHub Release with APK
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.6.1
-          name: Freefall-Mobile v0.6.1
+          tag_name: v0.6.2
+          name: Freefall-Mobile v0.6.2
           body: |
-            Freefall-Mobile v0.6.1 debug APK built by GitHub Actions.
+            Freefall-Mobile v0.6.2 debug APK built by GitHub Actions.
 
-            - Bulletproof always-on pinned mic: tap the orb once and the mic stays pinned ON
-              across app switches, silence, speech errors, TTS replies, actions and auto-hide
-              edge peek until the orb is tapped OFF or notification STOP MIC is tapped
-            - Android 14/15/16 FGS microphone compliance: FOREGROUND_SERVICE_MICROPHONE
-              permission, microphone foregroundServiceType, and typed startForeground fallback
-            - Hard micPinnedOn lock + 4s main-thread watchdog (12s stale recognizer reset),
-              150ms silence/no-match restarts, and capped 400/800/1500ms hard-error recovery
-            - Prefer on-device SpeechRecognizer (API 31+) with seamless standard fallback
-            - Complete recognizer beep silence: RecognizerBeepSilencer mutes the start chime
-              and low-pitched end/timeout "BNUUUU" tone, restores music before TTS replies,
-              and unmutes music immediately when the user plays media
-            - Longer 8000ms silence extras reduce recognizer cycling in natural pauses
-            - Smart dual-mode Gemini brain (gemini-3.5-flash-lite, Key 1 -> Key 2 failover),
-              instant commands, dictation, screenshot, and Skydive-style multi-step agent loop
-            - Spoken replies with Gemini TTS (gemini-2.5-flash-preview-tts, Aoede, 24kHz PCM
-              via AudioTrack) and instant Android TextToSpeech hi-IN/en-IN fallback, with a
-              15s safety fallback that always resumes pinned listening
-            - Auto-hide edge peek, VoiceSpeaker and Sections 1-5 UI preserved
+            - Pixel-faithful dark metallic liquid-glass 4-star circular orb (~68dp) with
+              obsidian radial body, iridescent chromatic SweepGradient rim, specular white
+              crescent, blue bounce rim, and glowing 4-point Bezier AI star
+            - Android 13+ API 33 RuntimeShader AGSL chromatic glass highlight with a
+              near-identical multi-layer Canvas shader fallback on older Android versions
+            - State animations for IDLE, LISTENING, READ_SCREEN, THINKING, DONE,
+              SAFETY_ALERT and ERROR plus drag, edge snap, tap-to-toggle-mic and 5s
+              auto-hide into a 12dp iridescent dark-glass edge tab
+            - Live virtual mouse pointer overlay (pass-through TYPE_APPLICATION_OVERLAY)
+              with glowing white/cyan arrow, tap ripple, dark-glass pill, swipe trail
+              and ~1500ms auto fade for tap, long_press, type_text focus and swipe actions
+            - 12-step autonomous AgentRunner with compact rolling stepHistory and 1400ms
+              settle delay; Gemini teaches press_enter/submit_search, wait (500..4000ms),
+              long_press and avoids repeating failed actions
+            - Instant voice hide aliases ("side hat jao", "side hato", "hide", "chhup jao")
+              tuck the orb while keeping micPinnedOn active
+            - Hands-free SafetyGate voice confirmation ("haan"/"yes"/"ok"/"kar do" proceed,
+              "nahi"/"no"/"cancel"/"ruko" abort) in addition to tapping Confirm/Cancel
+            - Retains bulletproof pinned mic, on-device speech preference, beep silence,
+              Gemini TTS/VoiceSpeaker, Section 1-5 setup UI and SafetyGate dry-run rules
 
             Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions inside the app.
-          files: freefall-mobile-v0.6.1-debug.apk
+          files: freefall-mobile-v0.6.2-debug.apk
           make_latest: true

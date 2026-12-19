@@ -17,22 +17,24 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Skydive-style bounded multi-step autonomous agent loop.
  *
- * Runs up to 6 plan/act steps on a background thread: each step asks Gemini
+ * Runs up to 12 plan/act steps on a background thread: each step asks Gemini
  * (through GeminiClient.planStep, Key 1 -> Key 2 failover) for one next action
- * using the original goal, compact step history, current screen elements and
- * (on step 1 or when visual context is needed) a resized JPEG screenshot.
- * Actions execute through the local ScreenAgentService; risky steps pause the
- * loop for the on-phone SafetyGate confirmation panel. The loop aborts
- * immediately on stop/abort and finishes with a spoken reply on done/reply or
- * when the step budget is exhausted.
+ * using the original goal, a compact rolling stepHistory, current screen
+ * elements and (on step 1 or when visual context is needed) a resized JPEG
+ * screenshot. Actions execute through the local ScreenAgentService; risky
+ * steps pause the loop for the on-phone SafetyGate confirmation panel (tap or
+ * voice yes/no). The loop aborts immediately on stop/abort and finishes with a
+ * spoken reply on done/reply or when the step budget is exhausted.
  */
 public final class AgentRunner {
-    public static final int MAX_STEPS = 6;
-    private static final long SETTLE_MS = 1200L;
+    public static final int MAX_STEPS = 12;
+    private static final int MAX_HISTORY_STEPS = 8;
+    private static final long SETTLE_MS = 1400L;
 
     private static final Set<String> EXECUTABLE = new HashSet<>(Arrays.asList(
-            "tap_text", "tap_xy", "open_app", "scroll_down", "scroll_up",
-            "back", "home", "recents", "type_text", "read_screen", "screenshot"));
+            "tap_text", "tap_xy", "long_press", "open_app", "scroll_down", "scroll_up",
+            "back", "home", "recents", "type_text", "press_enter", "submit_search",
+            "wait", "read_screen", "screenshot"));
 
     public interface ConfirmationCallback {
         void onResult(boolean confirmed);
@@ -90,6 +92,7 @@ public final class AgentRunner {
 
     public void abort() {
         if (aborted.compareAndSet(false, true)) {
+            PointerOverlay.hideSoon(context);
             Thread thread;
             synchronized (this) {
                 thread = worker;
@@ -105,7 +108,7 @@ public final class AgentRunner {
     }
 
     private void runLoop() {
-        JSONArray history = new JSONArray();
+        JSONArray stepHistory = new JSONArray();
         String lastReply = "";
         String visualContext = "";
         for (int step = 1; step <= MAX_STEPS; step++) {
@@ -125,7 +128,7 @@ public final class AgentRunner {
                     || GeminiClient.needsVisualContext(visualContext);
             JSONObject decision;
             try {
-                decision = GeminiClient.planStep(context, goal, history, step - 1, needVisual);
+                decision = GeminiClient.planStep(context, goal, stepHistory, step - 1, needVisual);
             } catch (Exception e) {
                 if (aborted.get()) {
                     notifyAborted();
@@ -165,11 +168,12 @@ public final class AgentRunner {
                     return;
                 }
                 try {
-                    history.put(step + ". unsupported action " + action);
+                    appendHistory(stepHistory, "Step " + step + ": unsupported action " + action);
                 } catch (Exception ignored) {
                 }
                 if (step == MAX_STEPS) {
-                    notifyFinished(!lastReply.isEmpty() ? lastReply : "Maine 6 steps poore kiye.");
+                    notifyFinished(!lastReply.isEmpty() ? lastReply
+                            : "Maine " + MAX_STEPS + " steps poore kiye.");
                     return;
                 }
                 continue;
@@ -195,8 +199,8 @@ public final class AgentRunner {
             }
 
             try {
-                history.put(step + ". " + describeAction(action, decision)
-                        + " -> " + result.summary);
+                appendHistory(stepHistory, "Step " + step + ": "
+                        + describeAction(action, decision) + " -> " + result.summary);
             } catch (Exception ignored) {
             }
             visualContext = action + " " + result.contextHint;
@@ -206,14 +210,24 @@ public final class AgentRunner {
                 return;
             }
             if (step == MAX_STEPS) {
-                notifyFinished(!lastReply.isEmpty() ? lastReply : "Maine 6 steps poore kiye.");
+                notifyFinished(!lastReply.isEmpty() ? lastReply
+                        : "Maine " + MAX_STEPS + " steps poore kiye.");
                 return;
             }
         }
     }
 
+    private static void appendHistory(JSONArray history, String line) throws Exception {
+        history.put(line);
+        while (history.length() > MAX_HISTORY_STEPS) {
+            history.remove(0);
+        }
+    }
+
     private ExecResult executeAction(String action, JSONObject decision, int step) throws Exception {
         JSONObject req = buildCommandRequest(action, decision);
+        req.put("step", step);
+        req.put("max_steps", MAX_STEPS);
         req.put("dry_run", Prefs.isDryRun(context));
         req.put("confirm", false);
         JSONObject resp = AgentClient.post(context, "/command", req);
@@ -317,23 +331,40 @@ public final class AgentRunner {
             if (!app.isEmpty()) {
                 req.put("app", app);
             }
-        } else if ("tap_xy".equals(action)) {
+        } else if ("tap_xy".equals(action) || "long_press".equals(action)) {
             int x = params != null && params.has("x")
                     ? params.optInt("x", -1) : decision.optInt("x", -1);
             int y = params != null && params.has("y")
                     ? params.optInt("y", -1) : decision.optInt("y", -1);
             req.put("x", x);
             req.put("y", y);
+            if ("long_press".equals(action)) {
+                int ms = params != null && params.has("duration_ms")
+                        ? params.optInt("duration_ms", 700) : decision.optInt("duration_ms", 700);
+                req.put("duration_ms", Math.max(450, Math.min(2000, ms)));
+            }
+        } else if ("wait".equals(action)) {
+            int ms = params != null
+                    ? params.optInt("ms", params.optInt("duration", 1000))
+                    : decision.optInt("ms", decision.optInt("duration", 1000));
+            req.put("ms", Math.max(500, Math.min(4000, ms)));
         }
         return req;
     }
 
     private static String describeAction(String action, JSONObject decision) {
         String target = targetOf(decision);
-        if (!target.isEmpty()) {
-            return action + " \"" + SafetyGate.shortText(target) + "\"";
+        if ("wait".equals(action)) {
+            JSONObject params = decision.optJSONObject("params");
+            int ms = params != null
+                    ? params.optInt("ms", params.optInt("duration", 1000))
+                    : decision.optInt("ms", decision.optInt("duration", 1000));
+            return "wait " + Math.max(500, Math.min(4000, ms)) + "ms";
         }
-        if ("tap_xy".equals(action)) {
+        if (!target.isEmpty()) {
+            return action + " " + SafetyGate.shortText(target);
+        }
+        if ("tap_xy".equals(action) || "long_press".equals(action)) {
             int x = decision.optInt("x", -1);
             int y = decision.optInt("y", -1);
             JSONObject params = decision.optJSONObject("params");
@@ -402,6 +433,7 @@ public final class AgentRunner {
     }
 
     private void notifyFinished(final String reply) {
+        PointerOverlay.hideSoon(context);
         post(() -> {
             if (!aborted.get()) {
                 listener.onFinished(reply == null || reply.trim().isEmpty()
@@ -411,6 +443,7 @@ public final class AgentRunner {
     }
 
     private void notifyError(final String error) {
+        PointerOverlay.hideSoon(context);
         post(() -> {
             if (!aborted.get()) {
                 listener.onError(error);
@@ -419,6 +452,7 @@ public final class AgentRunner {
     }
 
     private void notifyAborted() {
+        PointerOverlay.hideSoon(context);
         post(() -> listener.onAborted());
     }
 }

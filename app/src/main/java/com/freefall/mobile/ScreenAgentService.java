@@ -65,9 +65,11 @@ import java.util.concurrent.TimeUnit;
  *   POST /command  -> {"action": "...", ...}
  *   POST /voice    -> {"text": "..."} instant command or queue for the brain
  *
- * Actions: read_screen, screenshot, tap_text, tap_xy, scroll_down, scroll_up,
- * back, home, recents, type_text, open_app. Every mutating action is checked by SafetyGate;
- * risky ones return {"needs_confirmation": true} until {"confirm": true}.
+ * Actions: read_screen, screenshot, tap_text, tap_xy, long_press, scroll_down,
+ * scroll_up, back, home, recents, type_text, press_enter, submit_search, wait,
+ * open_app. Every mutating action is checked by SafetyGate; risky ones return
+ * {"needs_confirmation": true} until {"confirm": true}. PointerOverlay animates
+ * every executed tap, long-press, focus click and swipe right before dispatch.
  * {"dry_run": true} reports what would happen without touching the screen.
  */
 public class ScreenAgentService extends AccessibilityService {
@@ -76,8 +78,9 @@ public class ScreenAgentService extends AccessibilityService {
     private static final int MAX_ELEMENTS = 120;
     private static final int MAX_BODY_BYTES = 65536;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "read_screen", "screenshot", "tap_text", "tap_xy", "scroll_down", "scroll_up",
-            "back", "home", "recents", "type_text", "open_app"));
+            "read_screen", "screenshot", "tap_text", "tap_xy", "long_press",
+            "scroll_down", "scroll_up", "back", "home", "recents", "type_text",
+            "press_enter", "submit_search", "wait", "open_app"));
 
     private static volatile ScreenAgentService instance;
 
@@ -361,7 +364,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.6.1");
+        o.put("version", "0.6.2");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
@@ -372,7 +375,8 @@ public class ScreenAgentService extends AccessibilityService {
         JSONObject o = healthJson();
         JSONArray actions = new JSONArray();
         for (String a : new String[]{"read_screen", "screenshot", "tap_text", "tap_xy",
-                "scroll_down", "scroll_up", "back", "home", "recents", "type_text", "open_app"}) {
+                "long_press", "scroll_down", "scroll_up", "back", "home", "recents",
+                "type_text", "press_enter", "submit_search", "wait", "open_app"}) {
             actions.put(a);
         }
         o.put("actions", actions);
@@ -391,6 +395,8 @@ public class ScreenAgentService extends AccessibilityService {
         String appName = req.optString("app", text);
         boolean dryRun = req.has("dry_run") ? req.optBoolean("dry_run", false) : Prefs.isDryRun(this);
         boolean confirm = req.optBoolean("confirm", false);
+        int step = req.optInt("step", 0);
+        int maxSteps = req.optInt("max_steps", 0);
 
         if (action.isEmpty()) {
             return err("missing action");
@@ -451,7 +457,8 @@ public class ScreenAgentService extends AccessibilityService {
                 break;
             }
             case "tap_text":
-                out = doTapText(text);
+                out = doTapText(text, pointerLabel(step, maxSteps,
+                        "Tap: " + SafetyGate.shortText(text)));
                 break;
             case "tap_xy": {
                 if (!req.has("x") || !req.has("y")) {
@@ -462,7 +469,8 @@ public class ScreenAgentService extends AccessibilityService {
                 if (x < 0 || y < 0 || x > 20000 || y > 20000) {
                     return err("tap_xy coordinates out of range");
                 }
-                boolean done = dispatchTapBlocking(x, y);
+                boolean done = dispatchTapBlocking(x, y, pointerLabel(step, maxSteps,
+                        "Tap (" + x + "," + y + ")"));
                 out = ok("tap_xy");
                 out.put("x", x);
                 out.put("y", y);
@@ -473,11 +481,35 @@ public class ScreenAgentService extends AccessibilityService {
                 }
                 break;
             }
+            case "long_press": {
+                if (!req.has("x") || !req.has("y")) {
+                    return err("long_press requires integer x and y");
+                }
+                int x = req.optInt("x", -1);
+                int y = req.optInt("y", -1);
+                if (x < 0 || y < 0 || x > 20000 || y > 20000) {
+                    return err("long_press coordinates out of range");
+                }
+                int durationMs = Math.max(450, Math.min(2000,
+                        req.optInt("duration_ms", req.optInt("ms", 700))));
+                boolean done = dispatchLongPressBlocking(x, y, durationMs,
+                        pointerLabel(step, maxSteps, "Hold (" + x + "," + y + ")"));
+                out = ok("long_press");
+                out.put("x", x);
+                out.put("y", y);
+                out.put("duration_ms", durationMs);
+                out.put("method", "gesture");
+                if (!done) {
+                    out.put("ok", false);
+                    out.put("error", "gesture was not completed");
+                }
+                break;
+            }
             case "scroll_down":
-                out = doScroll(true);
+                out = doScroll(true, pointerLabel(step, maxSteps, "Swipe: Scroll down"));
                 break;
             case "scroll_up":
-                out = doScroll(false);
+                out = doScroll(false, pointerLabel(step, maxSteps, "Swipe: Scroll up"));
                 break;
             case "back":
                 out = doGlobal("back", GLOBAL_ACTION_BACK);
@@ -489,7 +521,18 @@ public class ScreenAgentService extends AccessibilityService {
                 out = doGlobal("recents", GLOBAL_ACTION_RECENTS);
                 break;
             case "type_text": {
-                out = doTypeText(text);
+                out = doTypeText(text, pointerLabel(step, maxSteps,
+                        "Type: " + SafetyGate.shortText(text)));
+                break;
+            }
+            case "press_enter":
+            case "submit_search": {
+                out = doPressEnter(action, pointerLabel(step, maxSteps,
+                        "press_enter".equals(action) ? "Enter / Search" : "Submit Search"));
+                break;
+            }
+            case "wait": {
+                out = doWait(req);
                 break;
             }
             case "open_app": {
@@ -513,6 +556,13 @@ public class ScreenAgentService extends AccessibilityService {
                 return "tap at (" + req.optInt("x") + ", " + req.optInt("y") + ")";
             case "type_text":
                 return "type \"" + SafetyGate.shortText(req.optString("text", "")) + "\"";
+            case "press_enter":
+            case "submit_search":
+                return "press the keyboard enter/search key";
+            case "wait":
+                return "wait " + describeWaitMs(req) + "ms";
+            case "long_press":
+                return "long-press at (" + req.optInt("x") + ", " + req.optInt("y") + ")";
             case "open_app":
                 return "open app \"" + req.optString("app", req.optString("text", "")) + "\"";
             case "read_screen":
@@ -767,7 +817,7 @@ public class ScreenAgentService extends AccessibilityService {
         return safe(node.getContentDescription()).trim();
     }
 
-    private JSONObject doTapText(String target) throws Exception {
+    private JSONObject doTapText(String target, String label) throws Exception {
         String wanted = target == null ? "" : target.trim();
         if (wanted.isEmpty()) {
             return err("tap_text requires text");
@@ -779,11 +829,23 @@ public class ScreenAgentService extends AccessibilityService {
             }
             String matched = nodeLabel(node);
             AccessibilityNodeInfo clickable = clickableAncestor(node);
-            if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                JSONObject o = ok("tap_text");
-                o.put("matched", matched);
-                o.put("method", "ACTION_CLICK");
-                return o;
+            if (clickable != null) {
+                Rect cr = new Rect();
+                clickable.getBoundsInScreen(cr);
+                if (cr.width() > 0 && cr.height() > 0) {
+                    PointerOverlay.showTap(ScreenAgentService.this,
+                            cr.centerX(), cr.centerY(), label);
+                }
+                if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    JSONObject o = ok("tap_text");
+                    o.put("matched", matched);
+                    o.put("method", "ACTION_CLICK");
+                    if (cr.width() > 0 && cr.height() > 0) {
+                        o.put("x", cr.centerX());
+                        o.put("y", cr.centerY());
+                    }
+                    return o;
+                }
             }
             Rect r = new Rect();
             node.getBoundsInScreen(r);
@@ -807,7 +869,7 @@ public class ScreenAgentService extends AccessibilityService {
         }
         int cx = prep.getInt("cx");
         int cy = prep.getInt("cy");
-        boolean done = dispatchTapBlocking(cx, cy);
+        boolean done = dispatchTapBlocking(cx, cy, label);
         JSONObject out = ok("tap_text");
         out.put("matched", prep.optString("matched"));
         out.put("x", cx);
@@ -820,10 +882,55 @@ public class ScreenAgentService extends AccessibilityService {
         return out;
     }
 
-    private JSONObject doTypeText(String text) throws Exception {
+    private JSONObject doTypeText(String text, String label) throws Exception {
         if (text == null || text.isEmpty()) {
             return err("type_text requires non-empty text");
         }
+        JSONObject prep = onMain(() -> {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) {
+                return err("no active window");
+            }
+            AccessibilityNodeInfo focusedNode = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            boolean focused = focusedNode != null && focusedNode.isEditable()
+                    && focusedNode.isEnabled();
+            AccessibilityNodeInfo node = focused ? focusedNode : findFirstEditable(root);
+            if (node == null) {
+                return err("no focused or editable text field found");
+            }
+            Rect r = new Rect();
+            node.getBoundsInScreen(r);
+            JSONObject o = new JSONObject();
+            o.put("ok", false);
+            o.put("needs_type", true);
+            o.put("focused", focused);
+            o.put("has_bounds", r.width() > 0 && r.height() > 0);
+            o.put("cx", r.centerX());
+            o.put("cy", r.centerY());
+            return o;
+        }, errorNow("type_text", "main thread timeout"));
+
+        if (!prep.optBoolean("needs_type", false)) {
+            return prep;
+        }
+        boolean hasBounds = prep.optBoolean("has_bounds", false);
+        if (!prep.optBoolean("focused", false) && hasBounds) {
+            // Animate the virtual cursor and tap the editable field to focus it
+            // before typing.
+            dispatchTapBlocking(prep.optInt("cx"), prep.optInt("cy"), label);
+            try {
+                Thread.sleep(80L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        } else if (hasBounds) {
+            // Already focused: still show the pointer on the field being typed.
+            PointerOverlay.showTap(this, prep.optInt("cx"), prep.optInt("cy"), label);
+        }
+        return doTypeTextFocused(text);
+    }
+
+    private JSONObject doTypeTextFocused(String text) throws Exception {
         return onMain(() -> {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) {
@@ -1086,7 +1193,7 @@ public class ScreenAgentService extends AccessibilityService {
         return null;
     }
 
-    private JSONObject doScroll(boolean down) throws Exception {
+    private JSONObject doScroll(boolean down, String label) throws Exception {
         String action = down ? "scroll_down" : "scroll_up";
         JSONObject prep = onMain(() -> {
             AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -1121,7 +1228,7 @@ public class ScreenAgentService extends AccessibilityService {
             return prep;
         }
         boolean done = dispatchSwipeBlocking(prep.getInt("x"), prep.getInt("y1"),
-                prep.getInt("x"), prep.getInt("y2"), 280);
+                prep.getInt("x"), prep.getInt("y2"), 280, label);
         JSONObject out = ok(action);
         out.put("method", "gesture");
         if (!done) {
@@ -1146,9 +1253,196 @@ public class ScreenAgentService extends AccessibilityService {
         }
     }
 
+    private JSONObject doPressEnter(String requestedAction, String label) throws Exception {
+        JSONObject prep = onMain(() -> {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) {
+                return err("no active window");
+            }
+            AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused == null || !focused.isEnabled()) {
+                AccessibilityNodeInfo editable = findFirstEditable(root);
+                if (editable != null) {
+                    focused = editable;
+                    editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                }
+            }
+            if (focused != null && focused.isEnabled()) {
+                Rect fr = new Rect();
+                focused.getBoundsInScreen(fr);
+                if (fr.width() > 0 && fr.height() > 0) {
+                    PointerOverlay.showTap(ScreenAgentService.this,
+                            fr.centerX(), fr.centerY(), label);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    try {
+                        boolean sent = focused.performAction(
+                                AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+                        if (sent) {
+                            JSONObject o = ok(requestedAction);
+                            o.put("method", "ACTION_IME_ENTER");
+                            return o;
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "ACTION_IME_ENTER failed", e);
+                    }
+                }
+            }
+            // Fallback: click a visible Search / Go / Enter / Submit button.
+            AccessibilityNodeInfo button = findSearchActionNode(root);
+            if (button != null) {
+                Rect br = new Rect();
+                button.getBoundsInScreen(br);
+                String matched = nodeLabel(button);
+                AccessibilityNodeInfo clickable = clickableAncestor(button);
+                if (clickable != null) {
+                    Rect cr = new Rect();
+                    clickable.getBoundsInScreen(cr);
+                    if (cr.width() > 0 && cr.height() > 0) {
+                        br = cr;
+                    }
+                    PointerOverlay.showTap(ScreenAgentService.this,
+                            br.centerX(), br.centerY(), label);
+                    if (clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        JSONObject o = ok(requestedAction);
+                        o.put("method", "ACTION_CLICK");
+                        o.put("matched", matched);
+                        return o;
+                    }
+                }
+                if (br.width() > 0 && br.height() > 0) {
+                    JSONObject o = new JSONObject();
+                    o.put("ok", false);
+                    o.put("needs_gesture", true);
+                    o.put("matched", matched);
+                    o.put("cx", br.centerX());
+                    o.put("cy", br.centerY());
+                    return o;
+                }
+            }
+            return err("no focused input or visible Search/Go button found for "
+                    + requestedAction);
+        }, errorNow(requestedAction, "main thread timeout"));
+
+        if (prep.optBoolean("ok", false) || !prep.optBoolean("needs_gesture", false)) {
+            return prep;
+        }
+        int cx = prep.getInt("cx");
+        int cy = prep.getInt("cy");
+        boolean done = dispatchTapBlocking(cx, cy, label);
+        JSONObject out = ok(requestedAction);
+        out.put("matched", prep.optString("matched"));
+        out.put("x", cx);
+        out.put("y", cy);
+        out.put("method", "gesture");
+        if (!done) {
+            out.put("ok", false);
+            out.put("error", "gesture was not completed");
+        }
+        return out;
+    }
+
+    private AccessibilityNodeInfo findSearchActionNode(AccessibilityNodeInfo root) {
+        if (root == null) {
+            return null;
+        }
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        AccessibilityNodeInfo best = null;
+        while (!queue.isEmpty() && visited < 3000) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            try {
+                if (n.isEnabled() && n.isVisibleToUser()) {
+                    String label = (nodeLabel(n) + " " + safe(n.getViewIdResourceName()))
+                            .toLowerCase(Locale.ROOT).trim();
+                    if (looksLikeSearchButton(label)) {
+                        if (clickableAncestor(n) != null) {
+                            return n;
+                        }
+                        if (best == null) {
+                            best = n;
+                        }
+                    }
+                }
+                int childCount = n.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = n.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return best;
+    }
+
+    private static boolean looksLikeSearchButton(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return false;
+        }
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.contains("search") || lower.contains("submit")
+                || lower.contains("खोज") || lower.contains("सर्च")
+                || lower.contains("ढूंढ") || lower.contains("जाओ")) {
+            return true;
+        }
+        String[] tokens = lower.replaceAll("[^\\p{L}\\p{N}]+", " ").trim().split("\\s+");
+        for (String token : tokens) {
+            if ("go".equals(token) || "enter".equals(token) || "done".equals(token)
+                    || "send".equals(token) || "find".equals(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private JSONObject doWait(JSONObject req) {
+        long ms = req.optLong("ms", req.optLong("duration", req.optLong("delay_ms", 1000L)));
+        ms = Math.max(500L, Math.min(4000L, ms));
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            try {
+                JSONObject out = ok("wait");
+                out.put("ok", false);
+                out.put("error", "wait interrupted");
+                out.put("ms", ms);
+                return out;
+            } catch (JSONException ignored) {
+                return new JSONObject();
+            }
+        }
+        try {
+            JSONObject out = ok("wait");
+            out.put("ms", ms);
+            out.put("waited", true);
+            return out;
+        } catch (JSONException e) {
+            return new JSONObject();
+        }
+    }
+
+    private static long describeWaitMs(JSONObject req) {
+        long ms = req.optLong("ms", req.optLong("duration", req.optLong("delay_ms", 1000L)));
+        return Math.max(500L, Math.min(4000L, ms));
+    }
+
+    private static String pointerLabel(int step, int maxSteps, String base) {
+        String detail = base == null || base.trim().isEmpty() ? "Tap: Live" : base.trim();
+        String label = (step > 0 && maxSteps > 0)
+                ? "Step " + step + "/" + maxSteps + " \u2022 " + detail
+                : detail;
+        return label.length() > 46 ? label.substring(0, 45) + "\u2026" : label;
+    }
+
     // -------------------------------------------------------------- gestures
 
-    private boolean dispatchTapBlocking(int x, int y) {
+    private boolean dispatchTapBlocking(int x, int y, String label) {
+        PointerOverlay.showTap(this, x, y, label);
         CountDownLatch latch = new CountDownLatch(1);
         final boolean[] ok = {false};
         mainHandler.post(() -> {
@@ -1186,7 +1480,50 @@ public class ScreenAgentService extends AccessibilityService {
         return ok[0];
     }
 
-    private boolean dispatchSwipeBlocking(int x1, int y1, int x2, int y2, int durationMs) {
+    private boolean dispatchLongPressBlocking(int x, int y, int durationMs, String label) {
+        PointerOverlay.showTap(this, x, y, label);
+        CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] ok = {false};
+        mainHandler.post(() -> {
+            try {
+                Path path = new Path();
+                path.moveTo(x, y);
+                GestureDescription.StrokeDescription stroke =
+                        new GestureDescription.StrokeDescription(path, 0,
+                                Math.max(450, durationMs));
+                GestureDescription gesture = new GestureDescription.Builder()
+                        .addStroke(stroke).build();
+                boolean accepted = dispatchGesture(gesture, new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        ok[0] = true;
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        latch.countDown();
+                    }
+                }, mainHandler);
+                if (!accepted) {
+                    latch.countDown();
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "long press gesture failed", e);
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(4, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return ok[0];
+    }
+
+    private boolean dispatchSwipeBlocking(int x1, int y1, int x2, int y2,
+                                          int durationMs, String label) {
+        PointerOverlay.showSwipe(this, x1, y1, x2, y2, label);
         CountDownLatch latch = new CountDownLatch(1);
         final boolean[] ok = {false};
         mainHandler.post(() -> {

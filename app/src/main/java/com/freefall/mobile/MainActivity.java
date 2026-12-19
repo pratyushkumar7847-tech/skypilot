@@ -27,7 +27,7 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 /**
- * SkyPilot-Mobile v0.6.1 setup screen.
+ * SkyPilot-Mobile v0.6.2 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
@@ -85,7 +85,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v0.6.1 \u2022 on-device screen agent + morphing jelly orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v0.6.2 \u2022 on-device screen agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -200,7 +200,7 @@ public class MainActivity extends Activity {
         foot.setPadding(0, dp(14), 0, 0);
         root.addView(foot);
 
-        // ---- Appended v0.6.1 block (existing sections above are untouched) ----
+        // ---- Appended v0.6.2 block (existing sections above are untouched) ----
         addSectionLabel(root, "5. API Keys & Continuous Mic");
 
         CheckBox continuousMic = new CheckBox(this);

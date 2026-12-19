@@ -15,8 +15,14 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
@@ -51,7 +57,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Floating side-bubble + living jelly orb mascot.
+ * Floating dark metallic liquid-glass 4-star orb + always-on voice mic.
  *
  * A compact draggable JellyOrbView overlay that docks to the nearest screen
  * edge. Tapping it starts on-device speech recognition; the transcript is
@@ -60,8 +66,9 @@ import java.util.Locale;
  * bridge is not reachable, saved vault keys enable direct Gemini HTTPS
  * failover. Risky actions pop a confirm/cancel overlay on the phone, never
  * silently acting. Tap once for hands-free continuous listening, tap again to
- * stop. The orb morphs through its 7 live states as commands move through the
- * agent.
+ * stop. The orb animates through its 7 live states as commands move through the
+ * agent. Voice hide aliases tuck the orb while keeping the mic pinned ON, and
+ * SafetyGate confirmation accepts tap or hands-free voice yes/no.
  */
 public class OverlayService extends Service {
     private static final String TAG = "SkyPilotOverlay";
@@ -89,6 +96,9 @@ public class OverlayService extends Service {
     private JellyOrbView bubble;
     private WindowManager.LayoutParams bubbleParams;
     private LinearLayout confirmPanel;
+    private boolean confirmPending = false;
+    private Runnable pendingConfirmAction;
+    private Runnable pendingCancelAction;
     private SpeechRecognizer speechRecognizer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean screenReceiverRegistered = false;
@@ -127,7 +137,7 @@ public class OverlayService extends Service {
 
     private final Runnable restartListeningRunnable = () -> {
         if (!isPinnedOrSessionActive() || listening || speaking || actionRunning
-                || activeAgentRunner != null) {
+                || (activeAgentRunner != null && !confirmPending)) {
             return;
         }
         if (tucked && !micPinnedOn) {
@@ -249,6 +259,10 @@ public class OverlayService extends Service {
     @Override
     public void onDestroy() {
         abortActiveAgent();
+        PointerOverlay.hideNow();
+        confirmPending = false;
+        pendingConfirmAction = null;
+        pendingCancelAction = null;
         micPinnedOn = false;
         continuousListening = false;
         sessionActive = false;
@@ -301,7 +315,7 @@ public class OverlayService extends Service {
             }
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID, "SkyPilot floating mic", NotificationManager.IMPORTANCE_LOW);
-            channel.setDescription("Keeps the SkyPilot jelly orb ready for voice commands.");
+            channel.setDescription("Keeps the SkyPilot liquid-glass orb ready for voice commands.");
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
@@ -325,7 +339,7 @@ public class OverlayService extends Service {
         Notification notification = builder
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("SkyPilot")
-                .setContentText("Tap the jelly orb to talk")
+                .setContentText("Tap the SkyPilot orb to talk")
                 .setContentIntent(pi)
                 .addAction(stopAction)
                 .setOngoing(true)
@@ -391,7 +405,7 @@ public class OverlayService extends Service {
         bubble = new JellyOrbView(this);
         bubble.setClickable(true);
         bubble.setContentDescription(
-                "SkyPilot jelly orb. Tap to speak, drag to an edge, long-press to preview states.");
+                "SkyPilot liquid-glass 4-star orb. Tap to speak, drag to an edge, long-press to preview states.");
 
         int type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         bubbleParams = new WindowManager.LayoutParams(
@@ -610,7 +624,8 @@ public class OverlayService extends Service {
         if (!isPinnedOrSessionActive()) {
             return;
         }
-        if (listening || speaking || actionRunning || activeAgentRunner != null) {
+        if (listening || speaking || actionRunning
+                || (activeAgentRunner != null && !confirmPending)) {
             return;
         }
         if (micPinnedOn) {
@@ -646,7 +661,7 @@ public class OverlayService extends Service {
         mainHandler.removeCallbacks(restartListeningRunnable);
         listening = true;
         lastRecognizerEventMs = SystemClock.elapsedRealtime();
-        setOrbState(JellyOrbView.State.LISTENING);
+        setOrbState(activeListenState());
         if (announce) {
             toast("Listening continuously...");
         }
@@ -742,7 +757,9 @@ public class OverlayService extends Service {
             if (trimmed.isEmpty()) {
                 continue;
             }
-            if (InstantCommands.parse(trimmed) != null) {
+            if (InstantCommands.parse(trimmed) != null
+                    || isVoiceHideAlias(trimmed)
+                    || isConfirmYes(trimmed) || isConfirmNo(trimmed)) {
                 return trimmed;
             }
         }
@@ -873,16 +890,16 @@ public class OverlayService extends Service {
                     if (wasOnDevice) {
                         recreateSpeechRecognizer();
                         if (bubble != null
-                                && bubble.getState() != JellyOrbView.State.LISTENING) {
-                            setOrbState(JellyOrbView.State.LISTENING);
+                                && bubble.getState() != activeListenState()) {
+                            setOrbState(activeListenState());
                         }
                         continueAfterTurn(SILENCE_RESTART_MS);
                         return;
                     }
                     long delay = nextHardErrorBackoff();
                     recreateSpeechRecognizer();
-                    if (bubble != null && bubble.getState() != JellyOrbView.State.LISTENING) {
-                        setOrbState(JellyOrbView.State.LISTENING);
+                    if (bubble != null && bubble.getState() != activeListenState()) {
+                        setOrbState(activeListenState());
                     }
                     continueAfterTurn(delay);
                     return;
@@ -894,8 +911,8 @@ public class OverlayService extends Service {
                         // Silent always-on restart: steady LISTENING state,
                         // no ERROR/IDLE flicker, no restart toast.
                         if (bubble != null
-                                && bubble.getState() != JellyOrbView.State.LISTENING) {
-                            setOrbState(JellyOrbView.State.LISTENING);
+                                && bubble.getState() != activeListenState()) {
+                            setOrbState(activeListenState());
                         }
                         continueAfterTurn(SILENCE_RESTART_MS);
                         return;
@@ -923,8 +940,8 @@ public class OverlayService extends Service {
                             + (hardError ? " (hard)" : "")
                             + ", recreating in " + delay + "ms");
                     recreateSpeechRecognizer();
-                    if (bubble != null && bubble.getState() != JellyOrbView.State.LISTENING) {
-                        setOrbState(JellyOrbView.State.LISTENING);
+                    if (bubble != null && bubble.getState() != activeListenState()) {
+                        setOrbState(activeListenState());
                     }
                     continueAfterTurn(delay);
                     return;
@@ -955,8 +972,8 @@ public class OverlayService extends Service {
                 if (chosen == null || chosen.isEmpty()) {
                     if (isPinnedOrSessionActive()) {
                         if (bubble != null
-                                && bubble.getState() != JellyOrbView.State.LISTENING) {
-                            setOrbState(JellyOrbView.State.LISTENING);
+                                && bubble.getState() != activeListenState()) {
+                            setOrbState(activeListenState());
                         }
                         continueAfterTurn(SILENCE_RESTART_MS);
                     } else {
@@ -1021,6 +1038,24 @@ public class OverlayService extends Service {
             continueAfterTurn(SILENCE_RESTART_MS);
             return;
         }
+        if (confirmPending) {
+            String normalized = normalizeVoicePhrase(trimmed);
+            if (isConfirmNo(normalized)) {
+                resolveConfirm(false);
+                return;
+            }
+            if (isConfirmYes(normalized)) {
+                resolveConfirm(true);
+                return;
+            }
+            toast("Confirm ya cancel boliye");
+            continueAfterTurn(SILENCE_RESTART_MS);
+            return;
+        }
+        if (isVoiceHideAlias(trimmed)) {
+            hideOrbByVoice();
+            return;
+        }
         JSONObject instant = InstantCommands.parse(trimmed);
         if (instant != null) {
             String action = instant.optString("action", "");
@@ -1056,6 +1091,86 @@ public class OverlayService extends Service {
             return;
         }
         startAgent(trimmed);
+    }
+
+    private static String normalizeVoicePhrase(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}\\s]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+    }
+
+    private static boolean isVoiceHideAlias(String text) {
+        String n = normalizeVoicePhrase(text);
+        return "side hat jao".equals(n) || "side hato".equals(n)
+                || "side hatjao".equals(n) || "hide".equals(n)
+                || "chhup jao".equals(n) || "chhup jaao".equals(n)
+                || "chup jao".equals(n);
+    }
+
+    private static boolean isConfirmYes(String text) {
+        String n = normalizeVoicePhrase(text);
+        if (n.isEmpty()) {
+            return false;
+        }
+        for (String token : n.split(" ")) {
+            if ("haan".equals(token) || "han".equals(token) || "ha".equals(token)
+                    || "yes".equals(token) || "ok".equals(token) || "okay".equals(token)
+                    || "confirm".equals(token) || "proceed".equals(token)
+                    || "करो".equals(token) || "karo".equals(token)
+                    || "हाँ".equals(token) || "हां".equals(token)) {
+                return true;
+            }
+        }
+        return n.contains("kar do") || n.contains("kardo");
+    }
+
+    private static boolean isConfirmNo(String text) {
+        String n = normalizeVoicePhrase(text);
+        if (n.isEmpty()) {
+            return false;
+        }
+        for (String token : n.split(" ")) {
+            if ("nahi".equals(token) || "nahin".equals(token) || "na".equals(token)
+                    || "no".equals(token) || "cancel".equals(token)
+                    || "ruko".equals(token) || "abort".equals(token)
+                    || "stop".equals(token) || "नहीं".equals(token)
+                    || "ना".equals(token)) {
+                return true;
+            }
+        }
+        return n.contains("mat karo");
+    }
+
+    private void hideOrbByVoice() {
+        toast("Orb hidden");
+        cancelIdleTuck();
+        if (!tucked) {
+            tuckOrb();
+        } else if (edgeTab == null) {
+            showEdgeTab(tuckedOnLeft);
+        }
+        continueAfterTurn(SILENCE_RESTART_MS);
+    }
+
+    private JellyOrbView.State activeListenState() {
+        return confirmPending ? JellyOrbView.State.SAFETY_ALERT
+                : JellyOrbView.State.LISTENING;
+    }
+
+    private void onEdgeTabTapped() {
+        if (micPinnedOn) {
+            untuckOrb(false);
+            if (bubble != null) {
+                setOrbState(activeListenState());
+            }
+            continueAfterTurn(SILENCE_RESTART_MS);
+        } else {
+            untuckOrb(true);
+        }
     }
 
     private static boolean looksLikeQuestionOrMultiStep(String text) {
@@ -1738,20 +1853,52 @@ public class OverlayService extends Service {
         }
         int tabWidth = dp(PEEK_WIDTH_DP);
         int tabHeight = dp(PEEK_HEIGHT_DP);
-        View tab = new View(this);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF0F766E);
-        float radius = dp(6);
-        if (dockLeft) {
-            bg.setCornerRadii(new float[]{0f, 0f, radius, radius, radius, radius, 0f, 0f});
-        } else {
-            bg.setCornerRadii(new float[]{radius, radius, 0f, 0f, 0f, 0f, radius, radius});
-        }
-        tab.setBackground(bg);
-        tab.setAlpha(0.35f);
+        View tab = new View(this) {
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float w = getWidth();
+                float h = getHeight();
+                float density = getResources().getDisplayMetrics().density;
+                float r = dp(6);
+                RectF rect = new RectF(0.8f * density, 0.8f * density,
+                        w - 0.8f * density, h - 0.8f * density);
+                Path path = new Path();
+                path.addRoundRect(rect, r, r, Path.Direction.CW);
+
+                Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+                fill.setStyle(Paint.Style.FILL);
+                fill.setShader(new LinearGradient(0f, 0f, w, h,
+                        new int[]{0xF00B1220, 0xE60D2438, 0xF0111827},
+                        new float[]{0f, 0.52f, 1f}, Shader.TileMode.CLAMP));
+                canvas.drawPath(path, fill);
+
+                Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
+                sheen.setStyle(Paint.Style.FILL);
+                sheen.setColor(0x33E0F2FE);
+                RectF sheenRect = new RectF(1.6f * density, 4f * density,
+                        4.2f * density, h - 4f * density);
+                canvas.drawRoundRect(sheenRect, 2f * density, 2f * density, sheen);
+
+                Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+                stroke.setStyle(Paint.Style.STROKE);
+                stroke.setStrokeWidth(1.1f * density);
+                stroke.setShader(new LinearGradient(0f, 0f, w, h,
+                        new int[]{0xFF38BDF8, 0xFF67E8F9, 0xFFFB923C,
+                                0xFFD9F99D, 0xFF2563EB},
+                        new float[]{0f, 0.25f, 0.5f, 0.76f, 1f},
+                        Shader.TileMode.CLAMP));
+                canvas.drawPath(path, stroke);
+
+                Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+                dot.setStyle(Paint.Style.FILL);
+                dot.setColor(0xFF67E8F9);
+                canvas.drawCircle(w * 0.58f, h * 0.5f, 1.5f * density, dot);
+            }
+        };
         tab.setClickable(true);
         tab.setContentDescription("SkyPilot hidden orb. Tap to open and speak.");
-        tab.setOnClickListener(v -> untuckOrb(true));
+        tab.setOnClickListener(v -> onEdgeTabTapped());
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 tabWidth, tabHeight, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -1873,7 +2020,7 @@ public class OverlayService extends Service {
                 }
                 return;
             }
-            removeConfirm();
+            removeConfirmView();
             setOrbState(JellyOrbView.State.SAFETY_ALERT);
             LinearLayout box = new LinearLayout(this);
             box.setOrientation(LinearLayout.VERTICAL);
@@ -1895,7 +2042,7 @@ public class OverlayService extends Service {
             TextView msg = new TextView(this);
             msg.setText("SkyPilot wants to run a risky action:\n\n" + reason
                     + "\n\nAction: " + action + "\nTarget: " + SafetyGate.shortText(text)
-                    + "\n\nOnly confirm if you asked for this.");
+                    + "\n\nSay \"haan\"/\"yes\" or tap Confirm. Say \"nahi\"/\"cancel\" to abort.");
             msg.setTextColor(0xFF374151);
             msg.setTextSize(14);
             msg.setPadding(0, dp(8), 0, dp(12));
@@ -1916,18 +2063,8 @@ public class OverlayService extends Service {
             row.addView(confirm, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             box.addView(row);
 
-            cancel.setOnClickListener(v -> {
-                removeConfirm();
-                if (onCancel != null) {
-                    onCancel.run();
-                }
-            });
-            confirm.setOnClickListener(v -> {
-                removeConfirm();
-                if (onConfirm != null) {
-                    onConfirm.run();
-                }
-            });
+            cancel.setOnClickListener(v -> resolveConfirm(false));
+            confirm.setOnClickListener(v -> resolveConfirm(true));
 
             int width = Math.min(screenWidth - dp(32), dp(320));
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -1940,8 +2077,19 @@ public class OverlayService extends Service {
             try {
                 windowManager.addView(box, lp);
                 confirmPanel = box;
+                pendingConfirmAction = onConfirm;
+                pendingCancelAction = onCancel;
+                confirmPending = true;
+                // Hands-free SafetyGate: keep listening while the panel is up
+                // so the user can also say "haan"/"yes"/"ok" or "nahi"/"no".
+                if (isPinnedOrSessionActive() && !listening && !speaking) {
+                    startListening(false);
+                }
             } catch (Exception e) {
                 Log.e(TAG, "cannot show confirm panel", e);
+                confirmPending = false;
+                pendingConfirmAction = null;
+                pendingCancelAction = null;
                 toast("Could not show confirmation; action cancelled");
                 if (onCancel != null) {
                     onCancel.run();
@@ -1950,7 +2098,21 @@ public class OverlayService extends Service {
         });
     }
 
-    private void removeConfirm() {
+    private void resolveConfirm(boolean confirmed) {
+        if (!confirmPending) {
+            return;
+        }
+        confirmPending = false;
+        Runnable cb = confirmed ? pendingConfirmAction : pendingCancelAction;
+        pendingConfirmAction = null;
+        pendingCancelAction = null;
+        removeConfirmView();
+        if (cb != null) {
+            cb.run();
+        }
+    }
+
+    private void removeConfirmView() {
         if (confirmPanel != null) {
             try {
                 windowManager.removeView(confirmPanel);
@@ -1958,6 +2120,13 @@ public class OverlayService extends Service {
             }
             confirmPanel = null;
         }
+    }
+
+    private void removeConfirm() {
+        removeConfirmView();
+        confirmPending = false;
+        pendingConfirmAction = null;
+        pendingCancelAction = null;
     }
 
     private void executeConfirmed(final String action, final String text, final int x, final int y) {

@@ -151,6 +151,29 @@ class InstantCommandSmokeTest(unittest.TestCase):
         self.assertEqual(out["mode"], "dictation")
         self.assertEqual(len(phone.calls), before)
 
+    def test_new_actions_wait_press_enter_long_press(self):
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        out = brain_bridge.execute(phone, {"action": "wait", "params": {"ms": 99999}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["ms"], 4000)
+        out = brain_bridge.execute(phone, {"action": "press_enter", "params": {}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "press_enter")
+        out = brain_bridge.execute(phone, {"action": "long_press", "params": {"x": 10, "y": 20}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "long_press")
+        self.assertEqual(phone.calls[-1]["x"], 10)
+        self.assertIn("press_enter", android_mcp.ACTIONS)
+        self.assertIn("wait", android_mcp.ACTIONS)
+
     def test_risky_hinglish_tap_still_gated(self):
         got = android_mcp.instant_parse("tab pay")
         self.assertIsNotNone(got)

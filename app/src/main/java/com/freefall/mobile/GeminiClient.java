@@ -37,8 +37,9 @@ public final class GeminiClient {
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "scroll_down",
-            "scroll_up", "back", "home", "recents", "type_text", "open_app", "done"));
+            "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "long_press",
+            "scroll_down", "scroll_up", "back", "home", "recents", "type_text",
+            "press_enter", "submit_search", "wait", "open_app", "done"));
 
     private static final String[] SCREEN_IMAGE_HINTS = {
             "ye kya hai", "yeh kya hai", "ye kya h", "ye kya", "yeh kya", "screen",
@@ -50,8 +51,8 @@ public final class GeminiClient {
     private static final String SYSTEM_PROMPT =
             "You are SkyPilot, a helpful voice assistant controlling an Android phone through Freefall-Mobile.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|open_app|scroll_down|scroll_up|back|home|recents|type_text|read_screen|screenshot|done\", "
-            + "\"target\": \"...\", \"x\": 0, \"y\": 0, \"done\": false, "
+            + "{\"action\": \"reply|tap_text|tap_xy|long_press|open_app|scroll_down|scroll_up|back|home|recents|type_text|press_enter|submit_search|wait|read_screen|screenshot|done\", "
+            + "\"target\": \"...\", \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": false, "
             + "\"reply\": \"short natural Hinglish/Hindi spoken response (1-2 crisp sentences)\"}\n\n"
             + "When to use each action:\n"
             + "- reply: Use this when the user asks a question, wants an explanation, makes general conversation, "
@@ -65,7 +66,10 @@ public final class GeminiClient {
             + "- screenshot: take a screenshot using Android's system screenshot action.\n"
             + "- scroll_down, scroll_up, back, home, recents, read_screen: leave target empty and x/y as 0.\n"
             + "- done: set done true when a multi-step goal is complete, with the final answer in reply.\n"
-            + "- type_text: target = exact text to type into the focused field.\n\n"
+            + "- type_text: target = exact text to type into the focused field.\n"
+            + "- long_press: x and y = integer screen coordinates to long-press (optional duration_ms).\n"
+            + "- press_enter / submit_search: press the keyboard Enter/Search key or visible Search/Go button. Leave target empty.\n"
+            + "- wait: wait for a loading screen or animation; set ms between 500 and 4000.\n\n"
             + "Rules:\n"
             + "- Choose exactly one action per request.\n"
             + "- Prefer tap_text with the exact visible label over tap_xy.\n"
@@ -83,19 +87,25 @@ public final class GeminiClient {
             + "You receive the original user goal, a compact history of previous steps, the current visible screen elements, "
             + "and sometimes a resized JPEG screenshot. Plan and execute ONE next action per step until the goal is complete.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|open_app|scroll_down|scroll_up|back|home|recents|type_text|read_screen|screenshot|done\", "
-            + "\"target\": \"...\", \"x\": 0, \"y\": 0, \"done\": true|false, "
+            + "{\"action\": \"reply|tap_text|tap_xy|long_press|open_app|scroll_down|scroll_up|back|home|recents|type_text|press_enter|submit_search|wait|read_screen|screenshot|done\", "
+            + "\"target\": \"...\", \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": true|false, "
             + "\"reply\": \"short Hindi/Hinglish status or final answer\"}\n\n"
             + "Action meanings:\n"
             + "- open_app: target = installed app name to launch (e.g. YouTube, Chrome, Settings).\n"
             + "- tap_text: target = exact visible label or content description to tap. Prefer this over tap_xy.\n"
             + "- tap_xy: x and y = integer screen coordinates (only when no label exists or coordinates are given).\n"
             + "- type_text: target = exact text to type into the currently focused text field.\n"
+            + "- long_press: x and y = integer screen coordinates to long-press (optional duration_ms 450..2000).\n"
+            + "- press_enter / submit_search: submit a search box or text field using the keyboard Enter/Search key (or a visible Search/Go button). Leave target empty.\n"
+            + "- wait: wait for content/loading to settle. Set \"ms\" between 500 and 4000.\n"
             + "- scroll_down, scroll_up, back, home, recents, read_screen, screenshot: leave target empty and x/y as 0.\n"
             + "- done: set done true when the user's goal is complete or no more UI actions are needed, with the final answer in reply.\n"
             + "- reply: stop and answer the user directly in reply (for questions or when no phone action is needed).\n\n"
             + "Rules:\n"
-            + "- Take one concrete action per step; do not repeat a failed action blindly. Use the step history and screen to adapt.\n"
+            + "- You have up to 12 steps. Take one concrete action per step; do not repeat a failed action blindly. Use the step history and screen to adapt.\n"
+            + "- After opening an app or typing a query, use press_enter or submit_search to search instead of tapping random text.\n"
+            + "- If the screen is loading, use wait with a reasonable ms; never call wait twice in a row.\n"
+            + "- If the same action failed twice, stop and use done/reply to tell the user.\n"
             + "- Use the current screen elements (and screenshot when attached) to find exact labels and confirm what happened.\n"
             + "- Set done true and put a concise spoken-style Hindi/Hinglish final answer in reply as soon as the goal is achieved.\n"
             + "- For risky actions (paying, sending, deleting, uninstalling, transferring, entering passwords/OTP), still choose the "
@@ -623,7 +633,7 @@ public final class GeminiClient {
                 return missingTargetReply(reply, rawCleaned);
             }
             clean.put("app", app);
-        } else if ("tap_xy".equals(action)) {
+        } else if ("tap_xy".equals(action) || "long_press".equals(action)) {
             int x = obj.has("x") ? obj.optInt("x", -1) : legacyParams.optInt("x", -1);
             int y = obj.has("y") ? obj.optInt("y", -1) : legacyParams.optInt("y", -1);
             if (x < 0 || y < 0) {
@@ -631,6 +641,16 @@ public final class GeminiClient {
             }
             clean.put("x", x);
             clean.put("y", y);
+            if ("long_press".equals(action)) {
+                int ms = obj.has("duration_ms") ? obj.optInt("duration_ms", 700)
+                        : legacyParams.optInt("duration_ms", 700);
+                clean.put("duration_ms", Math.max(450, Math.min(2000, ms)));
+            }
+        } else if ("wait".equals(action)) {
+            int ms = obj.has("ms") ? obj.optInt("ms", 1000)
+                    : (legacyParams.has("ms") ? legacyParams.optInt("ms", 1000)
+                    : legacyParams.optInt("duration", 1000));
+            clean.put("ms", Math.max(500, Math.min(4000, ms)));
         }
         JSONObject out = new JSONObject();
         out.put("action", action);
@@ -641,9 +661,12 @@ public final class GeminiClient {
         if (!target.isEmpty()) {
             out.put("target", target);
         }
-        if ("tap_xy".equals(action)) {
+        if ("tap_xy".equals(action) || "long_press".equals(action)) {
             out.put("x", clean.optInt("x", 0));
             out.put("y", clean.optInt("y", 0));
+        }
+        if ("wait".equals(action)) {
+            out.put("ms", clean.optInt("ms", 1000));
         }
         if (obj.has("done")) {
             if (obj.optBoolean("done", false)) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.6.1 Termux brain bridge.
+"""Freefall-Mobile v0.6.2 Termux brain bridge.
 
 Turns a spoken or typed request into a phone action using:
 
@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -79,12 +79,16 @@ Actions and params:
 - screenshot   {}
 - tap_text     {"text": "<visible label or content description>"}
 - tap_xy       {"x": <int>, "y": <int>}
+- long_press   {"x": <int>, "y": <int>, "duration_ms": <450..2000>}
 - scroll_down  {}
 - scroll_up    {}
 - back         {}
 - home         {}
 - recents      {}
 - type_text    {"text": "<exact text to type>"}
+- press_enter  {}   (submit search / IME enter)
+- submit_search {}  (submit search field or click Search/Go)
+- wait         {"ms": <500..4000>}
 - open_app     {"app": "<installed app name>"}
 
 Rules:
@@ -228,6 +232,17 @@ def clean_params(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(x, bool) or isinstance(y, bool):
             raise ValueError("tap_xy coordinates must be integers")
         return {"x": int(x), "y": int(y)}
+    if action == "long_press":
+        x = params.get("x")
+        y = params.get("y")
+        if isinstance(x, bool) or isinstance(y, bool):
+            raise ValueError("long_press coordinates must be integers")
+        duration = int(params.get("duration_ms", params.get("ms", 700)))
+        return {"x": int(x), "y": int(y),
+                "duration_ms": max(450, min(2000, duration))}
+    if action == "wait":
+        ms = int(params.get("ms", params.get("duration", 1000)))
+        return {"ms": max(500, min(4000, ms))}
     return {}
 
 
@@ -257,6 +272,8 @@ def execute(
         return {"ok": False, "error": "open_app requires a non-empty app name"}
     if action == "tap_xy" and (params["x"] < 0 or params["y"] < 0):
         return {"ok": False, "error": "tap_xy coordinates must be non-negative"}
+    if action == "long_press" and (params["x"] < 0 or params["y"] < 0):
+        return {"ok": False, "error": "long_press coordinates must be non-negative"}
 
     text = str(params.get("text", ""))
     reason = risk_reason(action, text)
