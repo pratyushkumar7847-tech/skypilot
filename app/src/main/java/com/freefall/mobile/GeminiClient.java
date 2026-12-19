@@ -28,7 +28,7 @@ import java.util.Set;
  * agent so SafetyGate confirmation/dry-run rules remain enforced.
  */
 public final class GeminiClient {
-    private static final String MODEL = "gemini-2.5-flash";
+    private static final String MODEL = "gemini-3.5-flash-lite";
     private static final String ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent";
     private static final int CONNECT_TIMEOUT_MS = 15000;
@@ -78,7 +78,7 @@ public final class GeminiClient {
     }
 
     /**
-     * Sends a tiny test prompt with gemini-2.5-flash through Key 1 and, on
+     * Sends a tiny test prompt with gemini-3.5-flash-lite through Key 1 and, on
      * 429/quota or provider errors, fails over to Key 2. Returns either
      * "OK (Key 1)" / "OK (Key 2)" or the exact redacted HTTP error reason.
      */

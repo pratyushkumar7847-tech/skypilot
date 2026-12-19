@@ -46,7 +46,7 @@ ENV_PATH = ROOT / ".env"
 VERSION = "0.4.1"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
