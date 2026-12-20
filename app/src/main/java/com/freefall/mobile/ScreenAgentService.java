@@ -1102,7 +1102,7 @@ public class ScreenAgentService extends AccessibilityService {
             JSONObject subReq = new JSONObject(rawStep.toString());
             subReq.put("dry_run", dryRun);
             subReq.put("confirm", confirm);
-            JSONObject subResp = handleCommand(subReq);
+            JSONObject subResp = dispatchCommand(subReq);
             results.put(subResp);
             if (subResp.optBoolean("needs_confirmation", false)
                     || subResp.optBoolean("blocked", false)
