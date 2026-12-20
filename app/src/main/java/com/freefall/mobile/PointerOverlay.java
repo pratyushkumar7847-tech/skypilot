@@ -6,11 +6,13 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
-import android.graphics.RectF;
-import android.graphics.Typeface;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -24,10 +26,11 @@ import android.view.animation.LinearInterpolator;
  * Live virtual mouse pointer overlay.
  *
  * A full-screen, fully pass-through (not focusable, not touchable) overlay
- * that shows a glowing white/cyan virtual cursor, expanding tap ripple rings,
- * swipe motion trails and a tiny dark-glass status pill for every action the
- * ScreenAgentService executes. All animation uses plain ValueAnimator and
- * Canvas drawing; no third-party dependencies.
+ * that shows a cute chubby dark metallic liquid-glass arrow cursor:
+ * glossy #111622 rounded body, iridescent blue/amber rim bevel, crisp top
+ * specular highlight, a tiny 4-point star glint near the tail, an expanding
+ * cyan tap ripple ring and a soft swipe trail. Floating text labels/pills are
+ * intentionally removed for a clean voice-only screen.
  */
 public final class PointerOverlay {
     private static final long HIDE_SOON_MS = 1500L;
@@ -66,13 +69,13 @@ public final class PointerOverlay {
 
     // --------------------------------------------------------------- public API
 
-    /** Smoothly glides the virtual mouse pointer to (x, y) and fires a ripple. */
+    /** Smoothly glides the virtual cursor to (x, y) and fires a cyan ripple. */
     public static void showTap(final Context context, final float x, final float y,
                                final String label) {
         if (context == null) {
             return;
         }
-        MAIN.post(() -> get(context).handleTap(x, y, label));
+        MAIN.post(() -> get(context).handleTap(x, y));
     }
 
     /** Convenience overload using the active ScreenAgentService context. */
@@ -83,13 +86,13 @@ public final class PointerOverlay {
         }
     }
 
-    /** Glides the virtual mouse pointer along a swipe path with a glow trail. */
+    /** Glides the virtual cursor along a swipe path with a glow trail. */
     public static void showSwipe(final Context context, final float x1, final float y1,
                                  final float x2, final float y2, final String label) {
         if (context == null) {
             return;
         }
-        MAIN.post(() -> get(context).handleSwipe(x1, y1, x2, y2, label));
+        MAIN.post(() -> get(context).handleSwipe(x1, y1, x2, y2));
     }
 
     /** Convenience overload using the active ScreenAgentService context. */
@@ -126,23 +129,23 @@ public final class PointerOverlay {
 
     // ------------------------------------------------------------- main thread
 
-    private void handleTap(float x, float y, String label) {
+    private void handleTap(float x, float y) {
         if (!ensureView()) {
             return;
         }
         handler.removeCallbacks(hideRunnable);
         view.setAlpha(1f);
-        view.showTap(x, y, label);
+        view.showTap(x, y);
         scheduleHide(AUTO_HIDE_MS);
     }
 
-    private void handleSwipe(float x1, float y1, float x2, float y2, String label) {
+    private void handleSwipe(float x1, float y1, float x2, float y2) {
         if (!ensureView()) {
             return;
         }
         handler.removeCallbacks(hideRunnable);
         view.setAlpha(1f);
-        view.showSwipe(x1, y1, x2, y2, label);
+        view.showSwipe(x1, y1, x2, y2);
         scheduleHide(AUTO_HIDE_MS);
     }
 
@@ -194,17 +197,12 @@ public final class PointerOverlay {
         final PointerView fading = view;
         attached = false;
         fading.fadeOut(() -> {
+            try {
+                windowManager.removeView(fading);
+            } catch (Exception ignored) {
+            }
             if (view == fading) {
-                try {
-                    windowManager.removeView(fading);
-                } catch (Exception ignored) {
-                }
                 view = null;
-            } else {
-                try {
-                    windowManager.removeView(fading);
-                } catch (Exception ignored) {
-                }
             }
         });
     }
@@ -217,23 +215,23 @@ public final class PointerOverlay {
         private final float density;
 
         private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint cursorFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint cursorOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint cursorHighlight = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bodyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint bevelBasePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint specPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glossPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glintGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glintCorePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ripplePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rippleFill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint trailPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pillBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pillStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pillTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pillShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path cursorPath = new Path();
-        private final RectF pillRect = new RectF();
-        private final RectF pillShadowRect = new RectF();
+        private final Path specPath = new Path();
+        private final Path glintPath = new Path();
 
         private float cursorX;
         private float cursorY;
-        private String label = "";
         private ValueAnimator cursorAnimator;
         private ValueAnimator rippleAnimator;
         private ValueAnimator trailAnimator;
@@ -265,15 +263,26 @@ public final class PointerOverlay {
             cursorX = screenW * 0.5f;
             cursorY = screenH * 0.55f;
 
-            cursorFill.setStyle(Paint.Style.FILL);
-            cursorFill.setColor(0xFFFFFFFF);
-            cursorOutline.setStyle(Paint.Style.STROKE);
-            cursorOutline.setColor(0xE60B1220);
-            cursorOutline.setStrokeWidth(dp(1.9f));
-            cursorOutline.setStrokeJoin(Paint.Join.ROUND);
-            cursorOutline.setStrokeCap(Paint.Cap.ROUND);
-            cursorHighlight.setStyle(Paint.Style.FILL);
-            cursorHighlight.setColor(0xCCBAE6FD);
+            bodyPaint.setStyle(Paint.Style.FILL);
+            bevelBasePaint.setStyle(Paint.Style.STROKE);
+            bevelBasePaint.setStrokeJoin(Paint.Join.ROUND);
+            bevelBasePaint.setStrokeCap(Paint.Cap.ROUND);
+            bevelBasePaint.setStrokeWidth(dp(4.4f));
+            bevelBasePaint.setColor(0xCC070A12);
+            rimPaint.setStyle(Paint.Style.STROKE);
+            rimPaint.setStrokeJoin(Paint.Join.ROUND);
+            rimPaint.setStrokeCap(Paint.Cap.ROUND);
+            rimPaint.setStrokeWidth(dp(1.9f));
+            specPaint.setStyle(Paint.Style.STROKE);
+            specPaint.setStrokeCap(Paint.Cap.ROUND);
+            specPaint.setStrokeJoin(Paint.Join.ROUND);
+            specPaint.setStrokeWidth(dp(1.35f));
+            specPaint.setColor(0xF2FFFFFF);
+            glossPaint.setStyle(Paint.Style.FILL);
+            glintGlowPaint.setStyle(Paint.Style.FILL);
+            glintPaint.setStyle(Paint.Style.FILL);
+            glintCorePaint.setStyle(Paint.Style.FILL);
+            glintCorePaint.setColor(0xFFFFFFFF);
             haloPaint.setStyle(Paint.Style.FILL);
 
             ripplePaint.setStyle(Paint.Style.STROKE);
@@ -284,20 +293,9 @@ public final class PointerOverlay {
             trailPaint.setStrokeCap(Paint.Cap.ROUND);
             trailPaint.setStrokeJoin(Paint.Join.ROUND);
 
-            pillBgPaint.setStyle(Paint.Style.FILL);
-            pillBgPaint.setColor(0xE60B1220);
-            pillStrokePaint.setStyle(Paint.Style.STROKE);
-            pillStrokePaint.setColor(0x8838BDF8);
-            pillStrokePaint.setStrokeWidth(dp(1f));
-            pillShadowPaint.setStyle(Paint.Style.FILL);
-            pillShadowPaint.setColor(0x66000000);
-            pillTextPaint.setColor(0xFFE0F2FE);
-            pillTextPaint.setTextSize(getResources().getDisplayMetrics().scaledDensity * 11f);
-            pillTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            pillTextPaint.setTextAlign(Paint.Align.LEFT);
-            pillTextPaint.setStyle(Paint.Style.FILL);
-
             buildCursorPath();
+            buildSpecularPath();
+            buildGlintPath();
         }
 
         private float dp(float v) {
@@ -305,22 +303,50 @@ public final class PointerOverlay {
         }
 
         private void buildCursorPath() {
+            // Cute chubby rounded arrow; origin is the cursor tip.
             cursorPath.reset();
-            cursorPath.moveTo(0f, 0f);
-            cursorPath.lineTo(0f, dp(18.5f));
-            cursorPath.lineTo(dp(4.6f), dp(14.2f));
-            cursorPath.lineTo(dp(7.8f), dp(21.8f));
-            cursorPath.lineTo(dp(10.6f), dp(20.5f));
-            cursorPath.lineTo(dp(7.4f), dp(13.0f));
-            cursorPath.lineTo(dp(14.0f), dp(12.8f));
+            cursorPath.moveTo(dp(1.2f), dp(0.8f));
+            cursorPath.cubicTo(dp(0.3f), dp(1.2f), dp(0.0f), dp(2.2f), dp(0.2f), dp(3.2f));
+            cursorPath.lineTo(dp(1.0f), dp(13.6f));
+            cursorPath.cubicTo(dp(1.1f), dp(15.5f), dp(3.2f), dp(16.5f), dp(4.7f), dp(15.3f));
+            cursorPath.lineTo(dp(6.7f), dp(13.6f));
+            cursorPath.lineTo(dp(9.0f), dp(19.2f));
+            cursorPath.cubicTo(dp(9.8f), dp(21.0f), dp(12.3f), dp(21.6f), dp(13.8f), dp(20.5f));
+            cursorPath.cubicTo(dp(15.0f), dp(19.7f), dp(15.3f), dp(18.3f), dp(14.7f), dp(17.0f));
+            cursorPath.lineTo(dp(12.3f), dp(11.7f));
+            cursorPath.lineTo(dp(15.0f), dp(11.5f));
+            cursorPath.cubicTo(dp(16.8f), dp(11.4f), dp(17.6f), dp(9.3f), dp(16.4f), dp(7.9f));
+            cursorPath.lineTo(dp(3.6f), dp(0.8f));
+            cursorPath.cubicTo(dp(2.9f), dp(0.3f), dp(2.0f), dp(0.4f), dp(1.2f), dp(0.8f));
             cursorPath.close();
         }
 
-        void showTap(float x, float y, String nextLabel) {
+        private void buildSpecularPath() {
+            specPath.reset();
+            specPath.moveTo(dp(2.4f), dp(2.5f));
+            specPath.cubicTo(dp(4.6f), dp(2.6f), dp(8.6f), dp(4.1f), dp(12.5f), dp(6.7f));
+            specPath.moveTo(dp(2.7f), dp(5.0f));
+            specPath.cubicTo(dp(2.8f), dp(7.0f), dp(3.1f), dp(9.4f), dp(3.4f), dp(11.2f));
+        }
+
+        private void buildGlintPath() {
+            // Tiny 4-point star glint near the arrow tail.
+            float cx = dp(14.4f);
+            float cy = dp(19.8f);
+            float r = dp(3.5f);
+            float inner = r * 0.16f;
+            glintPath.reset();
+            glintPath.moveTo(cx, cy - r);
+            glintPath.quadTo(cx + inner, cy - inner, cx + r, cy);
+            glintPath.quadTo(cx + inner, cy + inner, cx, cy + r);
+            glintPath.quadTo(cx - inner, cy + inner, cx - r, cy);
+            glintPath.quadTo(cx - inner, cy - inner, cx, cy - r);
+            glintPath.close();
+        }
+
+        void showTap(float x, float y) {
             cancelAnimations();
             setAlpha(1f);
-            label = nextLabel == null || nextLabel.trim().isEmpty()
-                    ? "Tap: Live" : nextLabel.trim();
 
             final float fromX = cursorX;
             final float fromY = cursorY;
@@ -339,11 +365,9 @@ public final class PointerOverlay {
             invalidate();
         }
 
-        void showSwipe(float x1, float y1, float x2, float y2, String nextLabel) {
+        void showSwipe(float x1, float y1, float x2, float y2) {
             cancelAnimations();
             setAlpha(1f);
-            label = nextLabel == null || nextLabel.trim().isEmpty()
-                    ? "Swipe" : nextLabel.trim();
             swipeActive = true;
             swipeX1 = x1;
             swipeY1 = y1;
@@ -463,60 +487,89 @@ public final class PointerOverlay {
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-
-            // Swipe motion trail behind the cursor.
             drawSwipeTrail(canvas);
-
-            // Expanding glowing cyan/white tap ripple at the gesture target.
             if (rippleActive) {
                 drawRipple(canvas);
             }
-
-            // Dark-glass status pill near the cursor.
-            drawLabelPill(canvas);
-
-            // Glowing virtual mouse pointer.
             drawCursor(canvas);
         }
 
         private void drawCursor(Canvas canvas) {
-            float pulse = 0.85f + 0.15f * (float) Math.sin(SystemClock.uptimeMillis() * 0.006f);
-            haloPaint.setColor(0x4438BDF8);
-            canvas.drawCircle(cursorX, cursorY, dp(18f) * pulse, haloPaint);
-            haloPaint.setColor(0x6667E8F9);
-            canvas.drawCircle(cursorX, cursorY, dp(10f) * pulse, haloPaint);
-            haloPaint.setColor(0x99BAE6FD);
-            canvas.drawCircle(cursorX, cursorY, dp(4.8f), haloPaint);
+            float pulse = 0.88f + 0.12f * (float) Math.sin(SystemClock.uptimeMillis() * 0.006f);
+
+            // Soft cool glow behind the glass arrow.
+            haloPaint.setShader(new RadialGradient(cursorX, cursorY, dp(24f) * pulse,
+                    new int[]{0x5538BDF8, 0x2267E8F9, 0x00000000},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawCircle(cursorX, cursorY, dp(24f) * pulse, haloPaint);
+            haloPaint.setShader(null);
 
             canvas.save();
-            canvas.translate(cursorX, cursorY);
-            canvas.drawPath(cursorPath, cursorFill);
-            canvas.drawPath(cursorPath, cursorOutline);
-            // Tiny icy glint near the pointer tip.
-            canvas.drawCircle(dp(2.3f), dp(2.1f), dp(1.1f), cursorHighlight);
+            canvas.translate(cursorX - dp(1.2f), cursorY - dp(0.8f));
+
+            // Dark metallic liquid-glass body (#111622 core).
+            bodyPaint.setShader(new LinearGradient(dp(-1f), dp(0f), dp(17f), dp(22f),
+                    new int[]{0xFF2A3852, 0xFF111622, 0xFF070A12},
+                    new float[]{0f, 0.48f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawPath(cursorPath, bodyPaint);
+            bodyPaint.setShader(null);
+
+            // Bevel base + iridescent blue/amber rim bevel.
+            canvas.drawPath(cursorPath, bevelBasePaint);
+            rimPaint.setShader(new SweepGradient(dp(8.5f), dp(10.5f),
+                    new int[]{0xFF38BDF8, 0xFF67E8F9, 0xFFFB923C, 0xFFFFD8A8,
+                            0xFF2563EB, 0xFF38BDF8},
+                    new float[]{0f, 0.22f, 0.46f, 0.62f, 0.84f, 1f}));
+            canvas.drawPath(cursorPath, rimPaint);
+            rimPaint.setShader(null);
+
+            // Clip the crisp top specular highlight and glossy blob inside body.
+            canvas.save();
+            canvas.clipPath(cursorPath);
+            canvas.drawPath(specPath, specPaint);
+            glossPaint.setShader(new LinearGradient(dp(3f), dp(3f), dp(9f), dp(10f),
+                    new int[]{0x99FFFFFF, 0x33BAE6FD, 0x00FFFFFF},
+                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawOval(dp(3.0f), dp(2.8f), dp(8.6f), dp(6.3f), glossPaint);
+            glossPaint.setShader(null);
+            // Small crisp highlight glint near the upper inner curve.
+            specPaint.setColor(0xE6E0F2FE);
+            canvas.drawCircle(dp(5.5f), dp(5.2f), dp(0.85f), specPaint);
+            canvas.restore();
+
+            // Tiny 4-point star glint near tail with soft blue/amber bloom.
+            glintGlowPaint.setShader(new RadialGradient(dp(14.4f), dp(19.8f), dp(8.5f),
+                    new int[]{0xAA67E8F9, 0x55FB923C, 0x00000000},
+                    new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+            canvas.drawCircle(dp(14.4f), dp(19.8f), dp(8.5f), glintGlowPaint);
+            glintGlowPaint.setShader(null);
+            glintPaint.setColor(0xFFE0F2FE);
+            canvas.drawPath(glintPath, glintPaint);
+            canvas.drawCircle(dp(14.4f), dp(19.8f), dp(1.15f), glintCorePaint);
+
             canvas.restore();
         }
 
         private void drawRipple(Canvas canvas) {
             float p = Math.max(0f, Math.min(1f, rippleProgress));
-            float baseR = dp(7f) + dp(38f) * p;
+            float baseR = dp(6f) + dp(40f) * p;
             int alpha = (int) (235f * (1f - p));
             if (alpha <= 0) {
                 return;
             }
             rippleFill.setColor(0x3383E8FF);
-            rippleFill.setAlpha((int) (55f * (1f - p)));
-            canvas.drawCircle(rippleX, rippleY, baseR * 0.62f, rippleFill);
+            rippleFill.setAlpha((int) (48f * (1f - p)));
+            canvas.drawCircle(rippleX, rippleY, baseR * 0.66f, rippleFill);
 
             ripplePaint.setColor(0xFF67E8F9);
             ripplePaint.setAlpha(alpha);
-            ripplePaint.setStrokeWidth(dp(4.5f) * (1f - p) + dp(1.1f));
+            ripplePaint.setStrokeWidth(dp(4.2f) * (1f - p) + dp(1.1f));
             canvas.drawCircle(rippleX, rippleY, baseR, ripplePaint);
 
-            ripplePaint.setColor(0xFFFFFFFF);
-            ripplePaint.setAlpha((int) (alpha * 0.85f));
-            ripplePaint.setStrokeWidth(Math.max(dp(0.8f), dp(2.2f) * (1f - p)));
-            canvas.drawCircle(rippleX, rippleY, baseR * 0.62f, ripplePaint);
+            ripplePaint.setColor(0xFFBDF4FF);
+            ripplePaint.setAlpha((int) (alpha * 0.7f));
+            ripplePaint.setStrokeWidth(Math.max(dp(0.7f), dp(1.8f) * (1f - p)));
+            canvas.drawCircle(rippleX, rippleY, baseR * 0.72f, ripplePaint);
         }
 
         private void drawSwipeTrail(Canvas canvas) {
@@ -527,21 +580,17 @@ public final class PointerOverlay {
             float progress = Math.max(0f, Math.min(1f, swipeProgress));
             float tailStart = Math.max(0f, progress - 0.35f);
 
-            // Glowing tapered tail line from tailStart -> current progress.
             float x1 = swipeX1 + (swipeX2 - swipeX1) * tailStart;
             float y1 = swipeY1 + (swipeY2 - swipeY1) * tailStart;
-            float x2 = cursorX;
-            float y2 = cursorY;
             trailPaint.setColor(0xFF38BDF8);
             trailPaint.setAlpha((int) (120f * alpha));
             trailPaint.setStrokeWidth(dp(5f));
-            canvas.drawLine(x1, y1, x2, y2, trailPaint);
+            canvas.drawLine(x1, y1, cursorX, cursorY, trailPaint);
             trailPaint.setColor(0xFFE0F2FE);
             trailPaint.setAlpha((int) (210f * alpha));
             trailPaint.setStrokeWidth(dp(1.8f));
-            canvas.drawLine(x1, y1, x2, y2, trailPaint);
+            canvas.drawLine(x1, y1, cursorX, cursorY, trailPaint);
 
-            // Fading glow beads trailing the cursor.
             for (int i = 1; i <= 8; i++) {
                 float t = progress - i * 0.022f;
                 if (t < 0f) {
@@ -550,53 +599,11 @@ public final class PointerOverlay {
                 float bx = swipeX1 + (swipeX2 - swipeX1) * t;
                 float by = swipeY1 + (swipeY2 - swipeY1) * t;
                 float beadAlpha = alpha * (1f - i / 9f);
+                haloPaint.setShader(null);
                 haloPaint.setColor(0xFF67E8F9);
                 haloPaint.setAlpha((int) (145f * beadAlpha));
                 canvas.drawCircle(bx, by, dp(5.2f - i * 0.45f), haloPaint);
             }
-        }
-
-        private void drawLabelPill(Canvas canvas) {
-            String text = label == null ? "" : label.trim();
-            if (text.isEmpty()) {
-                return;
-            }
-            float padH = dp(10f);
-            float padV = dp(6f);
-            float textW = pillTextPaint.measureText(text);
-            Paint.FontMetrics fm = pillTextPaint.getFontMetrics();
-            float textH = fm.descent - fm.ascent;
-            float pillW = textW + padH * 2f + dp(10f);
-            float pillH = textH + padV * 2f;
-
-            float left = cursorX + dp(16f);
-            float top = cursorY + dp(18f);
-            if (left + pillW > screenW - dp(6f)) {
-                left = cursorX - pillW - dp(14f);
-            }
-            if (top + pillH > screenH - dp(6f)) {
-                top = cursorY - pillH - dp(14f);
-            }
-            left = Math.max(dp(6f), Math.min(left, Math.max(dp(6f), screenW - pillW - dp(6f))));
-            top = Math.max(dp(6f), Math.min(top, Math.max(dp(6f), screenH - pillH - dp(6f))));
-            pillRect.set(left, top, left + pillW, top + pillH);
-
-            float radius = pillH * 0.5f;
-            pillShadowRect.set(pillRect.left + dp(1.5f), pillRect.top + dp(2.5f),
-                    pillRect.right + dp(1.5f), pillRect.bottom + dp(2.5f));
-            canvas.drawRoundRect(pillShadowRect, radius, radius, pillShadowPaint);
-            canvas.drawRoundRect(pillRect, radius, radius, pillBgPaint);
-            canvas.drawRoundRect(pillRect, radius, radius, pillStrokePaint);
-
-            // Small cyan live dot.
-            float dotX = left + padH * 0.62f;
-            float dotY = top + pillH * 0.5f;
-            haloPaint.setColor(0xFF67E8F9);
-            haloPaint.setAlpha(235);
-            canvas.drawCircle(dotX, dotY, dp(2.2f), haloPaint);
-
-            float baseline = top + padV - fm.ascent;
-            canvas.drawText(text, left + padH + dp(8f), baseline, pillTextPaint);
         }
     }
 }

@@ -12,10 +12,11 @@ import java.util.regex.Pattern;
  * grammar resolved locally in well under a millisecond, before any model or
  * network call.
  *
- * Supported: screenshot, read screen, scroll down/up, back, home, recents,
- * open/launch &lt;app&gt;, &lt;app&gt; kholo, &lt;app&gt; open karo,
- * start/stop dictation/mic, tap/click &lt;text&gt;, tap/click &lt;x&gt; &lt;y&gt;,
- * type &lt;text&gt;.
+ * Supported: screenshot, read screen, scroll down/up, scroll until found,
+ * back, home, recents, notifications, open/launch &lt;app&gt;, show/hide
+ * numbers, tap/click &lt;number&gt; or &lt;number&gt; dabao, volume up/down,
+ * mute, flashlight on/off, start/stop dictation/mic, tap/click &lt;text&gt;,
+ * tap/click &lt;x&gt; &lt;y&gt;, type &lt;text&gt;.
  */
 public final class InstantCommands {
     private static final Pattern POLITE = Pattern.compile(
@@ -42,6 +43,13 @@ public final class InstantCommands {
             "^(?:(?:scroll|scrol|skrol)\\s+up(?:\\s+\\d{1,3})?|upar|oopar|"
                     + "स्क्रॉल\\s+अप|ऊपर|swipe\\s+down|page\\s+up)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern SCROLL_UNTIL_FOUND = Pattern.compile(
+            "^(?:(?:scroll|scrol|skrol)(?:\\s+(?:down|up))?\\s+(?:until|till|to)\\s+"
+                    + "(?:you\\s+)?(?:find|see|reach)\\s+(.+?)|"
+                    + "(?:find|dhoondo|dhundo)\\s+(.+?)\\s+(?:by\\s+)?scroll(?:ing)?|"
+                    + "(?:scroll|scrol|skrol)\\s+(?:karke\\s+)?(.+?)\\s+(?:dhoondo|dhundo|find\\s+karo)|"
+                    + "(.+?)\\s+tak\\s+(?:scroll|scrol|skrol)(?:\\s+(?:karo|kar\\s+do))?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern BACK = Pattern.compile(
             "^(?:go\\s+)?(?:back|bek|bak|wapas|vapas|बैक|वापस)(?:\\s+one\\s+page)?$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
@@ -51,6 +59,29 @@ public final class InstantCommands {
     private static final Pattern RECENTS = Pattern.compile(
             "^(?:(?:open|show|go\\s+to)\\s+)?(?:recents|recent|recent\\s+apps|"
                     + "app\\s+switcher|रीसेंट|रीसेंट्स)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern NOTIFICATIONS = Pattern.compile(
+            "^(?:(?:show|open|pull\\s+down|view)\\s+(?:the\\s+)?notifications?|"
+                    + "notifications?|notification\\s+(?:panel|shade|bar|kholo|dikhao)|"
+                    + "notifications?\\s+(?:kholo|dikhao|open\\s+karo|show\\s+karo)|"
+                    + "नोटिफिकेशन(?:्स)?(?:\\s+(?:खोलो|दिखाओ))?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern SHOW_NUMBERS = Pattern.compile(
+            "^(?:(?:show|display)\\s+(?:me\\s+)?(?:the\\s+)?numbers?|"
+                    + "numbers?\\s+(?:dikhao|dikha\\s+do|dikha|show\\s+karo|show)|"
+                    + "dikhao\\s+numbers?|नंबर(?:्स)?\\s+दिखाओ)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern HIDE_NUMBERS = Pattern.compile(
+            "^(?:(?:hide|clear|remove|dismiss)\\s+(?:the\\s+)?numbers?|"
+                    + "numbers?\\s+(?:hide\\s+karo|hatao|hata\\s+do|band\\s+karo|chhupao|chhupa\\s+do)|"
+                    + "नंबर(?:्स)?\\s+(?:छुपाओ|हटाओ|बंद\\s+करो))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern TAP_NUMBER_PREFIX = Pattern.compile(
+            "^(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|"
+                    + "टैप|टैब|क्लिक|दबाओ)\\s+(?:number\\s+|no\\s+|#)?(\\d{1,3})$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern TAP_NUMBER_SUFFIX = Pattern.compile(
+            "^(?:number\\s+|no\\s+|#)?(\\d{1,3})\\s+(?:dabao|daba|click|tap|press)(?:\\s+karo)?$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern TAP_XY = Pattern.compile(
             "^(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|"
@@ -82,6 +113,32 @@ public final class InstantCommands {
             "^(.+?)\\s+(?:kholo|khol\\s+do|khol|open\\s+karo|open\\s+kar\\s+do|"
                     + "खोलो|खोल\\s+दो)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern VOLUME_UP = Pattern.compile(
+            "^(?:volume\\s+(?:up|badhao|badha\\s+do|barhao|up\\s+karo|increase|tez\\s+karo)|"
+                    + "vol\\s+up|(?:sound|aawaz|awaz)\\s+(?:badhao|badha\\s+do|tez\\s+karo|up)|"
+                    + "louder|वॉल्यूम\\s+(?:अप|बढ़ाओ)|आवाज़\\s+बढ़ाओ)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern VOLUME_DOWN = Pattern.compile(
+            "^(?:volume\\s+(?:down|kam(?:\\s+karo)?|kam\\s+kar\\s+do|ghatao|down\\s+karo|dheere)|"
+                    + "vol\\s+down|(?:sound|aawaz|awaz)\\s+(?:kam(?:\\s+karo)?|kam\\s+kar\\s+do|ghatao|down)|"
+                    + "quieter|वॉल्यूम\\s+(?:डाउन|कम\\s+करो)|आवाज़\\s+कम\\s+करो)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern MUTE = Pattern.compile(
+            "^(?:mute|mute\\s+karo|mute\\s+kar\\s+do|silent|silence|sound\\s+off|"
+                    + "(?:aawaz|awaz)\\s+band\\s+karo|volume\\s+mute|म्यूट(?:\\s+करो)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern FLASHLIGHT_ON = Pattern.compile(
+            "^(?:(?:flashlight|flash\\s*light|torch|light)\\s+"
+                    + "(?:on|kholo|khol\\s+do|chalu\\s+karo|chalao|jalao)|"
+                    + "(?:flashlight|torch)\\s+on\\s+karo|on\\s+(?:the\\s+)?(?:flashlight|torch)|"
+                    + "टॉर्च\\s+(?:ऑन|जलाओ|चालू\\s+करो)|फ्लैशलाइट\\s+(?:ऑन|जलाओ))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern FLASHLIGHT_OFF = Pattern.compile(
+            "^(?:(?:flashlight|flash\\s*light|torch|light)\\s+"
+                    + "(?:off|band\\s+karo|band|bujhao|bujha\\s+do)|"
+                    + "(?:flashlight|torch)\\s+off\\s+karo|off\\s+(?:the\\s+)?(?:flashlight|torch)|"
+                    + "टॉर्च\\s+(?:ऑफ़|ऑफ|बंद\\s+करो|बुझाओ)|फ्लैशलाइट\\s+(?:ऑफ़|ऑफ|बंद\\s+करो))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private InstantCommands() {
     }
@@ -107,6 +164,26 @@ public final class InstantCommands {
             if (READ.matcher(lower).matches()) {
                 return cmd("read_screen", new JSONObject());
             }
+            if (SCROLL_UNTIL_FOUND.matcher(phrase).matches()) {
+                Matcher m = SCROLL_UNTIL_FOUND.matcher(phrase);
+                if (m.matches()) {
+                    String query = null;
+                    for (int i = 1; i <= m.groupCount(); i++) {
+                        if (m.group(i) != null && !m.group(i).trim().isEmpty()) {
+                            query = m.group(i).trim();
+                            break;
+                        }
+                    }
+                    if (query != null) {
+                        query = stripQuotes(query);
+                        if (!query.isEmpty()) {
+                            JSONObject p = new JSONObject();
+                            p.put("text", query);
+                            return cmd("scroll_until_found", p);
+                        }
+                    }
+                }
+            }
             if (SCROLL_DOWN.matcher(lower).matches()) {
                 return cmd("scroll_down", new JSONObject());
             }
@@ -121,6 +198,30 @@ public final class InstantCommands {
             }
             if (RECENTS.matcher(lower).matches()) {
                 return cmd("recents", new JSONObject());
+            }
+            if (NOTIFICATIONS.matcher(lower).matches()) {
+                return cmd("notifications", new JSONObject());
+            }
+            if (SHOW_NUMBERS.matcher(lower).matches()) {
+                return cmd("show_numbers", new JSONObject());
+            }
+            if (HIDE_NUMBERS.matcher(lower).matches()) {
+                return cmd("hide_numbers", new JSONObject());
+            }
+            if (VOLUME_UP.matcher(lower).matches()) {
+                return cmd("volume_up", new JSONObject());
+            }
+            if (VOLUME_DOWN.matcher(lower).matches()) {
+                return cmd("volume_down", new JSONObject());
+            }
+            if (MUTE.matcher(lower).matches()) {
+                return cmd("mute", new JSONObject());
+            }
+            if (FLASHLIGHT_ON.matcher(lower).matches()) {
+                return cmd("flashlight_on", new JSONObject());
+            }
+            if (FLASHLIGHT_OFF.matcher(lower).matches()) {
+                return cmd("flashlight_off", new JSONObject());
             }
             if (STOP_DICTATION.matcher(lower).matches()) {
                 return cmd("stop_dictation", new JSONObject());
@@ -153,6 +254,18 @@ public final class InstantCommands {
                 p.put("y", Integer.parseInt(xy.group(2)));
                 return cmd("tap_xy", p);
             }
+            Matcher tapNum = TAP_NUMBER_PREFIX.matcher(phrase);
+            if (!tapNum.matches()) {
+                tapNum = TAP_NUMBER_SUFFIX.matcher(phrase);
+            }
+            if (tapNum.matches()) {
+                int number = Integer.parseInt(tapNum.group(1));
+                if (number > 0) {
+                    JSONObject p = new JSONObject();
+                    p.put("number", number);
+                    return cmd("tap_number", p);
+                }
+            }
             Matcher type = TYPE_TEXT.matcher(phrase);
             if (type.matches()) {
                 String text = stripQuotes(type.group(1).trim());
@@ -173,7 +286,7 @@ public final class InstantCommands {
                 p.put("text", label);
                 return cmd("tap_text", p);
             }
-        } catch (JSONException e) {
+        } catch (JSONException | NumberFormatException e) {
             return null;
         }
         return null;

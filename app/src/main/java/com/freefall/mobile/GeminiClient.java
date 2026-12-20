@@ -37,9 +37,12 @@ public final class GeminiClient {
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "long_press",
-            "scroll_down", "scroll_up", "back", "home", "recents", "type_text",
-            "press_enter", "submit_search", "wait", "open_app", "done"));
+            "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "tap_number",
+            "long_press", "scroll_down", "scroll_up", "scroll_until_found", "back",
+            "home", "recents", "notifications", "show_numbers", "hide_numbers",
+            "type_text", "press_enter", "submit_search", "wait", "open_app",
+            "volume_up", "volume_down", "mute", "flashlight_on", "flashlight_off",
+            "done"));
 
     private static final String[] SCREEN_IMAGE_HINTS = {
             "ye kya hai", "yeh kya hai", "ye kya h", "ye kya", "yeh kya", "screen",
@@ -51,8 +54,8 @@ public final class GeminiClient {
     private static final String SYSTEM_PROMPT =
             "You are SkyPilot, a helpful voice assistant controlling an Android phone through Freefall-Mobile.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|long_press|open_app|scroll_down|scroll_up|back|home|recents|type_text|press_enter|submit_search|wait|read_screen|screenshot|done\", "
-            + "\"target\": \"...\", \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": false, "
+            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
+            + "\"target\": \"...\", \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": false, "
             + "\"reply\": \"short natural Hinglish/Hindi spoken response (1-2 crisp sentences)\"}\n\n"
             + "When to use each action:\n"
             + "- reply: Use this when the user asks a question, wants an explanation, makes general conversation, "
@@ -64,7 +67,10 @@ public final class GeminiClient {
             + "- tap_xy: x and y = integer screen coordinates (use only when the user gives coordinates or no label exists).\n"
             + "- open_app: target = installed app name to launch (for example Chrome or Settings).\n"
             + "- screenshot: take a screenshot using Android's system screenshot action.\n"
-            + "- scroll_down, scroll_up, back, home, recents, read_screen: leave target empty and x/y as 0.\n"
+            + "- scroll_down, scroll_up, back, home, recents, notifications, read_screen: leave target empty and x/y as 0.\n"
+            + "- scroll_until_found: target = text to find; scrolls down up to 4 times until it appears.\n"
+            + "- show_numbers: number all visible clickable elements; tap_number: number = badge to tap; hide_numbers: dismiss badges.\n"
+            + "- volume_up, volume_down, mute, flashlight_on, flashlight_off: device controls with safe fallbacks. Leave target empty.\n"
             + "- done: set done true when a multi-step goal is complete, with the final answer in reply.\n"
             + "- type_text: target = exact text to type into the focused field.\n"
             + "- long_press: x and y = integer screen coordinates to long-press (optional duration_ms).\n"
@@ -80,6 +86,8 @@ public final class GeminiClient {
             + "password/OTP, still choose the matching tap_text or type_text; the phone's own safety gate asks the "
             + "user to confirm. Never claim the action already succeeded.\n"
             + "- Answer in the user's language (Hindi/Hinglish/English), keep spoken replies friendly and concise.\n"
+            + "- Recent conversation context may be supplied; use it to resolve follow-ups such as "
+            + "\"uske niche wala kholo\" or \"pichla wala likho\" without asking again.\n"
             + "- Output valid JSON only: no markdown fences, no explanation.";
 
     private static final String AGENT_SYSTEM_PROMPT =
@@ -87,8 +95,8 @@ public final class GeminiClient {
             + "You receive the original user goal, a compact history of previous steps, the current visible screen elements, "
             + "and sometimes a resized JPEG screenshot. Plan and execute ONE next action per step until the goal is complete.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|long_press|open_app|scroll_down|scroll_up|back|home|recents|type_text|press_enter|submit_search|wait|read_screen|screenshot|done\", "
-            + "\"target\": \"...\", \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": true|false, "
+            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
+            + "\"target\": \"...\", \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": true|false, "
             + "\"reply\": \"short Hindi/Hinglish status or final answer\"}\n\n"
             + "Action meanings:\n"
             + "- open_app: target = installed app name to launch (e.g. YouTube, Chrome, Settings).\n"
@@ -98,7 +106,10 @@ public final class GeminiClient {
             + "- long_press: x and y = integer screen coordinates to long-press (optional duration_ms 450..2000).\n"
             + "- press_enter / submit_search: submit a search box or text field using the keyboard Enter/Search key (or a visible Search/Go button). Leave target empty.\n"
             + "- wait: wait for content/loading to settle. Set \"ms\" between 500 and 4000.\n"
-            + "- scroll_down, scroll_up, back, home, recents, read_screen, screenshot: leave target empty and x/y as 0.\n"
+            + "- scroll_down, scroll_up, back, home, recents, notifications, read_screen, screenshot: leave target empty and x/y as 0.\n"
+            + "- scroll_until_found: target = text to find; scrolls down up to 4 times until it appears.\n"
+            + "- show_numbers: number visible clickable elements; tap_number: number = badge to tap; hide_numbers: dismiss badges.\n"
+            + "- volume_up, volume_down, mute, flashlight_on, flashlight_off: device controls with safe fallbacks. Leave target empty.\n"
             + "- done: set done true when the user's goal is complete or no more UI actions are needed, with the final answer in reply.\n"
             + "- reply: stop and answer the user directly in reply (for questions or when no phone action is needed).\n\n"
             + "Rules:\n"
@@ -111,6 +122,8 @@ public final class GeminiClient {
             + "- For risky actions (paying, sending, deleting, uninstalling, transferring, entering passwords/OTP), still choose the "
             + "matching action; the phone safety gate pauses and asks the user. Never claim success before it actually happens.\n"
             + "- Always fill reply with short natural Hindi/Hinglish progress or final answer.\n"
+            + "- Recent conversation context may be supplied; use it to resolve follow-ups such as "
+            + "\"uske niche wala kholo\" or \"pichla wala likho\" without asking again.\n"
             + "- Output valid JSON only: no markdown fences, no explanation.";
 
     private GeminiClient() {
@@ -202,10 +215,11 @@ public final class GeminiClient {
             throw new GeminiException("no API key saved or encrypted vault is locked");
         }
         String screenContext = screenContext(context);
+        String memory = ChatStore.recentContext(context, 10);
         String screenshotBase64 = "";
         if (shouldAttachScreenshot(transcript)) {
             try {
-                screenshotBase64 = ScreenAgentService.captureScreenshotBase64();
+                screenshotBase64 = ScreenAgentService.takeScreenshot();
             } catch (Exception ignored) {
                 screenshotBase64 = "";
             }
@@ -221,7 +235,8 @@ public final class GeminiClient {
                 continue;
             }
             try {
-                JSONObject decision = decideWithKey(key, transcript, screenContext, screenshotBase64);
+                JSONObject decision = decideWithKey(key, transcript, screenContext,
+                        screenshotBase64, memory);
                 if (decision != null) {
                     String action = decision.optString("action", "");
                     JSONObject params = decision.optJSONObject("params");
@@ -261,12 +276,13 @@ public final class GeminiClient {
             throw new GeminiException("no API key saved or encrypted vault is locked");
         }
         String screenContext = screenContext(context);
+        String memory = ChatStore.recentContext(context, 10);
         String screenshotBase64 = "";
         boolean attachScreenshot = stepIndex <= 0 || visualContextNeeded
                 || shouldAttachScreenshot(goal);
         if (attachScreenshot) {
             try {
-                screenshotBase64 = ScreenAgentService.captureScreenshotBase64();
+                screenshotBase64 = ScreenAgentService.takeScreenshot();
             } catch (Exception ignored) {
                 screenshotBase64 = "";
             }
@@ -283,7 +299,7 @@ public final class GeminiClient {
             }
             try {
                 JSONObject decision = planStepWithKey(key, goal, history, screenContext,
-                        screenshotBase64);
+                        screenshotBase64, memory);
                 if (decision != null) {
                     String action = decision.optString("action", "");
                     JSONObject params = decision.optJSONObject("params");
@@ -310,8 +326,8 @@ public final class GeminiClient {
     }
 
     private static JSONObject planStepWithKey(String key, String goal, JSONArray history,
-                                              String screenContext, String screenshotBase64)
-            throws Exception {
+                                              String screenContext, String screenshotBase64,
+                                              String memory) throws Exception {
         StringBuilder userText = new StringBuilder("Original user goal: ").append(goal);
         if (history != null && history.length() > 0) {
             userText.append("\n\nPrevious steps (oldest first):");
@@ -328,6 +344,12 @@ public final class GeminiClient {
                 total += line.length();
             }
         }
+        if (memory != null && !memory.isEmpty()) {
+            userText.append("\n\nRecent conversation context (last 10 turns from this voice session):\n")
+                    .append(memory)
+                    .append("\nUse this context to resolve follow-ups like \"uske niche wala kholo\" ")
+                    .append("or \"pichla wala likho\".");
+        }
         if (screenContext != null && !screenContext.isEmpty()) {
             userText.append("\n\nCurrent visible screen elements:\n").append(screenContext);
         }
@@ -341,8 +363,15 @@ public final class GeminiClient {
     }
 
     private static JSONObject decideWithKey(String key, String transcript, String screenContext,
-                                            String screenshotBase64) throws Exception {
+                                            String screenshotBase64, String memory)
+            throws Exception {
         StringBuilder userText = new StringBuilder("User request: ").append(transcript);
+        if (memory != null && !memory.isEmpty()) {
+            userText.append("\n\nRecent conversation context (last 10 turns from this voice session):\n")
+                    .append(memory)
+                    .append("\nUse this context to resolve follow-ups like \"uske niche wala kholo\" ")
+                    .append("or \"pichla wala likho\".");
+        }
         if (screenContext != null && !screenContext.isEmpty()) {
             userText.append("\n\nVisible screen elements:\n").append(screenContext);
         }
@@ -646,6 +675,36 @@ public final class GeminiClient {
                         : legacyParams.optInt("duration_ms", 700);
                 clean.put("duration_ms", Math.max(450, Math.min(2000, ms)));
             }
+        } else if ("scroll_until_found".equals(action)) {
+            String text = legacyParams.optString("text",
+                    legacyParams.optString("query", "")).trim();
+            if (text.isEmpty()) {
+                text = target;
+            }
+            if (text.isEmpty()) {
+                text = obj.optString("text", "").trim();
+            }
+            if (text.isEmpty()) {
+                return missingTargetReply(reply, rawCleaned);
+            }
+            clean.put("text", text);
+        } else if ("tap_number".equals(action)) {
+            int number = obj.has("number") ? obj.optInt("number", -1)
+                    : legacyParams.optInt("number", -1);
+            if (number <= 0) {
+                String raw = !target.isEmpty() ? target
+                        : obj.optString("text", "").trim();
+                raw = raw.replaceAll("[^0-9]", "");
+                try {
+                    number = Integer.parseInt(raw);
+                } catch (Exception ignored) {
+                    number = -1;
+                }
+            }
+            if (number <= 0) {
+                return missingTargetReply(reply, rawCleaned);
+            }
+            clean.put("number", number);
         } else if ("wait".equals(action)) {
             int ms = obj.has("ms") ? obj.optInt("ms", 1000)
                     : (legacyParams.has("ms") ? legacyParams.optInt("ms", 1000)
@@ -664,6 +723,9 @@ public final class GeminiClient {
         if ("tap_xy".equals(action) || "long_press".equals(action)) {
             out.put("x", clean.optInt("x", 0));
             out.put("y", clean.optInt("y", 0));
+        }
+        if ("tap_number".equals(action)) {
+            out.put("number", clean.optInt("number", 0));
         }
         if ("wait".equals(action)) {
             out.put("ms", clean.optInt("ms", 1000));

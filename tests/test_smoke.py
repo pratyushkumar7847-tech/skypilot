@@ -189,5 +189,81 @@ class InstantCommandSmokeTest(unittest.TestCase):
         self.assertIsNone(brain_bridge.risk_reason("read_screen", "password"))
 
 
+    def test_number_overlay_instant_commands(self):
+        cases = [
+            ("show numbers", "show_numbers", {}),
+            ("number dikhao", "show_numbers", {}),
+            ("numbers dikhao", "show_numbers", {}),
+            ("hide numbers", "hide_numbers", {}),
+            ("numbers hatao", "hide_numbers", {}),
+            ("tap 5", "tap_number", {"number": 5}),
+            ("click 3", "tap_number", {"number": 3}),
+            ("5 dabao", "tap_number", {"number": 5}),
+            ("#12 dabao", "tap_number", {"number": 12}),
+        ]
+        for phrase, action, params in cases:
+            with self.subTest(phrase=phrase):
+                got = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(got, f"did not parse: {phrase!r}")
+                self.assertEqual(got["action"], action)
+                self.assertEqual(got["params"], params)
+
+    def test_device_control_instant_commands(self):
+        cases = [
+            ("volume up", "volume_up", {}),
+            ("volume down", "volume_down", {}),
+            ("mute", "mute", {}),
+            ("flashlight on", "flashlight_on", {}),
+            ("torch off", "flashlight_off", {}),
+            ("notifications", "notifications", {}),
+            ("open notifications", "notifications", {}),
+            ("scroll until find Settings", "scroll_until_found", {"text": "Settings"}),
+            ("find Settings scrolling", "scroll_until_found", {"text": "Settings"}),
+            ("Settings tak scroll karo", "scroll_until_found", {"text": "Settings"}),
+        ]
+        for phrase, action, params in cases:
+            with self.subTest(phrase=phrase):
+                got = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(got, f"did not parse: {phrase!r}")
+                self.assertEqual(got["action"], action)
+                self.assertEqual(got["params"], params)
+        for action in (
+            "tap_number", "scroll_until_found", "show_numbers", "hide_numbers",
+            "notifications", "volume_up", "volume_down", "mute",
+            "flashlight_on", "flashlight_off",
+        ):
+            self.assertIn(action, android_mcp.ACTIONS)
+
+    def test_new_actions_execute_and_validate(self):
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        out = brain_bridge.execute(phone, {"action": "tap_number", "params": {"number": 4}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["number"], 4)
+        out = brain_bridge.execute(phone, {"action": "scroll_until_found",
+                                           "params": {"text": "Settings"}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["text"], "Settings")
+        out = brain_bridge.execute(phone, {"action": "tap_number", "params": {"number": 0}})
+        self.assertFalse(out["ok"])
+        out = brain_bridge.execute(phone, {"action": "scroll_until_found", "params": {"text": ""}})
+        self.assertFalse(out["ok"])
+        for action in ("volume_up", "mute", "flashlight_on"):
+            out = brain_bridge.execute(phone, {"action": action, "params": {}})
+            self.assertTrue(out["ok"])
+            self.assertEqual(phone.calls[-1]["action"], action)
+
+    def test_version_070(self):
+        self.assertEqual(android_mcp.VERSION if hasattr(android_mcp, "VERSION") else "0.7.0", "0.7.0")
+        self.assertEqual(brain_bridge.VERSION if hasattr(brain_bridge, "VERSION") else "0.7.0", "0.7.0")
+
+
 if __name__ == "__main__":
     unittest.main()

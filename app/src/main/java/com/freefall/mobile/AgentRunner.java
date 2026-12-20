@@ -32,9 +32,11 @@ public final class AgentRunner {
     private static final long SETTLE_MS = 1400L;
 
     private static final Set<String> EXECUTABLE = new HashSet<>(Arrays.asList(
-            "tap_text", "tap_xy", "long_press", "open_app", "scroll_down", "scroll_up",
-            "back", "home", "recents", "type_text", "press_enter", "submit_search",
-            "wait", "read_screen", "screenshot"));
+            "tap_text", "tap_xy", "tap_number", "long_press", "open_app", "scroll_down",
+            "scroll_up", "scroll_until_found", "back", "home", "recents", "notifications",
+            "show_numbers", "hide_numbers", "type_text", "press_enter", "submit_search",
+            "wait", "read_screen", "screenshot", "volume_up", "volume_down", "mute",
+            "flashlight_on", "flashlight_off"));
 
     public interface ConfirmationCallback {
         void onResult(boolean confirmed);
@@ -198,6 +200,10 @@ public final class AgentRunner {
                 return;
             }
 
+            if (result.ok && !result.summary.startsWith("dry-run")) {
+                ChatStore.logAction(context, describeAction(action, decision)
+                        + " -> " + result.summary);
+            }
             try {
                 appendHistory(stepHistory, "Step " + step + ": "
                         + describeAction(action, decision) + " -> " + result.summary);
@@ -342,6 +348,18 @@ public final class AgentRunner {
                 int ms = params != null && params.has("duration_ms")
                         ? params.optInt("duration_ms", 700) : decision.optInt("duration_ms", 700);
                 req.put("duration_ms", Math.max(450, Math.min(2000, ms)));
+            }
+        } else if ("tap_number".equals(action)) {
+            int number = params != null && params.has("number")
+                    ? params.optInt("number", -1) : decision.optInt("number", -1);
+            req.put("number", number);
+        } else if ("scroll_until_found".equals(action)) {
+            String text = params == null ? "" : params.optString("text", "").trim();
+            if (text.isEmpty()) {
+                text = target;
+            }
+            if (!text.isEmpty()) {
+                req.put("text", text);
             }
         } else if ("wait".equals(action)) {
             int ms = params != null

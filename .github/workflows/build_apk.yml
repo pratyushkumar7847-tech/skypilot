@@ -94,44 +94,41 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: freefall-mobile-v0.6.2-debug-apk
+          name: freefall-mobile-v0.7.0-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Rename APK for release
         if: github.event_name != 'pull_request'
-        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.6.2-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.7.0-debug.apk
 
       - name: Publish GitHub Release with APK
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.6.2
-          name: Freefall-Mobile v0.6.2
+          tag_name: v0.7.0
+          name: Freefall-Mobile v0.7.0
           body: |
-            Freefall-Mobile v0.6.2 debug APK built by GitHub Actions.
+            Freefall-Mobile v0.7.0 debug APK built by GitHub Actions.
 
-            - Pixel-faithful dark metallic liquid-glass 4-star circular orb (~68dp) with
-              obsidian radial body, iridescent chromatic SweepGradient rim, specular white
-              crescent, blue bounce rim, and glowing 4-point Bezier AI star
-            - Android 13+ API 33 RuntimeShader AGSL chromatic glass highlight with a
-              near-identical multi-layer Canvas shader fallback on older Android versions
-            - State animations for IDLE, LISTENING, READ_SCREEN, THINKING, DONE,
-              SAFETY_ALERT and ERROR plus drag, edge snap, tap-to-toggle-mic and 5s
-              auto-hide into a 12dp iridescent dark-glass edge tab
-            - Live virtual mouse pointer overlay (pass-through TYPE_APPLICATION_OVERLAY)
-              with glowing white/cyan arrow, tap ripple, dark-glass pill, swipe trail
-              and ~1500ms auto fade for tap, long_press, type_text focus and swipe actions
-            - 12-step autonomous AgentRunner with compact rolling stepHistory and 1400ms
-              settle delay; Gemini teaches press_enter/submit_search, wait (500..4000ms),
-              long_press and avoids repeating failed actions
-            - Instant voice hide aliases ("side hat jao", "side hato", "hide", "chhup jao")
-              tuck the orb while keeping micPinnedOn active
-            - Hands-free SafetyGate voice confirmation ("haan"/"yes"/"ok"/"kar do" proceed,
-              "nahi"/"no"/"cancel"/"ruko" abort) in addition to tapping Confirm/Cancel
-            - Retains bulletproof pinned mic, on-device speech preference, beep silence,
-              Gemini TTS/VoiceSpeaker, Section 1-5 setup UI and SafetyGate dry-run rules
+            - Voice-only clean overlay: removed the 6-second floating reply text bubble;
+              Gemini replies are spoken only via Aoede TTS (Android TTS fallback)
+            - Refined PointerOverlay: cute chubby rounded dark metallic liquid-glass arrow
+              (#111622 body, iridescent blue/amber rim, top specular highlight, tiny
+              4-point star glint near tail, expanding cyan tap ripple), no label pills
+            - ChatStore: local JSON voice sessions under filesDir/skypilot_chats (cap 50,
+              oldest pruned), logs user commands, replies and actions, feeds last 10 turns
+              to Gemini; Section 5 Chat History button (View / New Session / Clear History)
+            - NumberOverlay: pass-through dark-glass numbered badges for clickable nodes
+              (show numbers / number dikhao, tap 5 / 5 dabao, hide numbers, auto-hide)
+            - Banking/UPI shield: detects protected payment packages and password fields,
+              pauses screenshots (takeScreenshot returns null) and chat writes until exit
+            - New instant commands/actions: volume_up, volume_down, mute, flashlight_on,
+              flashlight_off (CameraManager fallback), notifications, recents, tap_number,
+              show_numbers, hide_numbers, scroll_until_found(text, up to 4 scrolls)
+            - Retains dark metallic liquid-glass 4-star orb, 12-step AgentRunner, hands-free
+              SafetyGate voice confirmation and bulletproof pinned mic
 
             Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions inside the app.
-          files: freefall-mobile-v0.6.2-debug.apk
+          files: freefall-mobile-v0.7.0-debug.apk
           make_latest: true

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.6.2: Zero-dependency Android Screen-Control MCP Server.
+"""Freefall-Mobile v0.7.0: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
 Freefall-Mobile Android app's own loopback agent on http://127.0.0.1:8765, so
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "0.6.2"
+VERSION = "0.7.0"
 SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -57,9 +57,11 @@ def read_token_from_env(path: Optional[Path] = None) -> str:
 
 
 ACTIONS = (
-    "read_screen", "tap_text", "tap_xy", "long_press", "scroll_down", "scroll_up",
-    "back", "home", "recents", "type_text", "press_enter", "submit_search",
-    "wait", "open_app", "screenshot",
+    "read_screen", "tap_text", "tap_xy", "tap_number", "long_press", "scroll_down",
+    "scroll_up", "scroll_until_found", "back", "home", "recents", "notifications",
+    "show_numbers", "hide_numbers", "type_text", "press_enter", "submit_search",
+    "wait", "open_app", "screenshot", "volume_up", "volume_down", "mute",
+    "flashlight_on", "flashlight_off",
 )
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
@@ -89,6 +91,73 @@ _READ = re.compile(
     r"रीड\s+स्क्रीन|whats\s+on(?:\s+the\s+)?screen|"
     r"what\s+is\s+on(?:\s+the\s+)?screen|describe(?:\s+the\s+)?screen|"
     r"what\s+can\s+you\s+see)$",
+    re.I,
+)
+_SCROLL_UNTIL_FOUND = re.compile(
+    r"^(?:(?:scroll|scrol|skrol)(?:\s+(?:down|up))?\s+(?:until|till|to)\s+"
+    r"(?:you\s+)?(?:find|see|reach)\s+(.+?)|"
+    r"(?:find|dhoondo|dhundo)\s+(.+?)\s+(?:by\s+)?scroll(?:ing)?|"
+    r"(?:scroll|scrol|skrol)\s+(?:karke\s+)?(.+?)\s+(?:dhoondo|dhundo|find\s+karo)|"
+    r"(.+?)\s+tak\s+(?:scroll|scrol|skrol)(?:\s+(?:karo|kar\s+do))?)$",
+    re.I,
+)
+_NOTIFICATIONS = re.compile(
+    r"^(?:(?:show|open|pull\s+down|view)\s+(?:the\s+)?notifications?|"
+    r"notifications?|notification\s+(?:panel|shade|bar|kholo|dikhao)|"
+    r"notifications?\s+(?:kholo|dikhao|open\s+karo|show\s+karo)|"
+    r"नोटिफिकेशन(?:्स)?(?:\s+(?:खोलो|दिखाओ))?)$",
+    re.I,
+)
+_SHOW_NUMBERS = re.compile(
+    r"^(?:(?:show|display)\s+(?:me\s+)?(?:the\s+)?numbers?|"
+    r"numbers?\s+(?:dikhao|dikha\s+do|dikha|show\s+karo|show)|"
+    r"dikhao\s+numbers?|नंबर(?:्स)?\s+दिखाओ)$",
+    re.I,
+)
+_HIDE_NUMBERS = re.compile(
+    r"^(?:(?:hide|clear|remove|dismiss)\s+(?:the\s+)?numbers?|"
+    r"numbers?\s+(?:hide\s+karo|hatao|hata\s+do|band\s+karo|chhupao|chhupa\s+do)|"
+    r"नंबर(?:्स)?\s+(?:छुपाओ|हटाओ|बंद\s+करो))$",
+    re.I,
+)
+_TAP_NUMBER_PREFIX = re.compile(
+    r"^(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|"
+    r"टैप|टैब|क्लिक|दबाओ)\s+(?:number\s+|no\s+|#)?(\d{1,3})$",
+    re.I,
+)
+_TAP_NUMBER_SUFFIX = re.compile(
+    r"^(?:number\s+|no\s+|#)?(\d{1,3})\s+(?:dabao|daba|click|tap|press)(?:\s+karo)?$",
+    re.I,
+)
+_VOLUME_UP = re.compile(
+    r"^(?:volume\s+(?:up|badhao|badha\s+do|barhao|up\s+karo|increase|tez\s+karo)|"
+    r"vol\s+up|(?:sound|aawaz|awaz)\s+(?:badhao|badha\s+do|tez\s+karo|up)|"
+    r"louder|वॉल्यूम\s+(?:अप|बढ़ाओ)|आवाज़\s+बढ़ाओ)$",
+    re.I,
+)
+_VOLUME_DOWN = re.compile(
+    r"^(?:volume\s+(?:down|kam(?:\s+karo)?|kam\s+kar\s+do|ghatao|down\s+karo|dheere)|"
+    r"vol\s+down|(?:sound|aawaz|awaz)\s+(?:kam(?:\s+karo)?|kam\s+kar\s+do|ghatao|down)|"
+    r"quieter|वॉल्यूम\s+(?:डाउन|कम\s+करो)|आवाज़\s+कम\s+करो)$",
+    re.I,
+)
+_MUTE = re.compile(
+    r"^(?:mute|mute\s+karo|mute\s+kar\s+do|silent|silence|sound\s+off|"
+    r"(?:aawaz|awaz)\s+band\s+karo|volume\s+mute|म्यूट(?:\s+करो)?)$",
+    re.I,
+)
+_FLASHLIGHT_ON = re.compile(
+    r"^(?:(?:flashlight|flash\s*light|torch|light)\s+"
+    r"(?:on|kholo|khol\s+do|chalu\s+karo|chalao|jalao)|"
+    r"(?:flashlight|torch)\s+on\s+karo|on\s+(?:the\s+)?(?:flashlight|torch)|"
+    r"टॉर्च\s+(?:ऑन|जलाओ|चालू\s+करो)|फ्लैशलाइट\s+(?:ऑन|जलाओ))$",
+    re.I,
+)
+_FLASHLIGHT_OFF = re.compile(
+    r"^(?:(?:flashlight|flash\s*light|torch|light)\s+"
+    r"(?:off|band\s+karo|band|bujhao|bujha\s+do)|"
+    r"(?:flashlight|torch)\s+off\s+karo|off\s+(?:the\s+)?(?:flashlight|torch)|"
+    r"टॉर्च\s+(?:ऑफ़|ऑफ|बंद\s+करो|बुझाओ)|फ्लैशलाइट\s+(?:ऑफ़|ऑफ|बंद\s+करो))$",
     re.I,
 )
 _TAP_WORD = r"(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|" \
@@ -172,6 +241,18 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
         return {"action": "screenshot", "params": {}}
     if _READ.match(lower):
         return {"action": "read_screen", "params": {}}
+    if _SCROLL_UNTIL_FOUND.match(phrase):
+        m = _SCROLL_UNTIL_FOUND.match(phrase)
+        query = None
+        if m:
+            for group in m.groups():
+                if group and group.strip():
+                    query = group.strip()
+                    break
+        if query:
+            query = strip_quotes(query)
+            if query:
+                return {"action": "scroll_until_found", "params": {"text": query}}
     if _SCROLL_DOWN.match(lower):
         return {"action": "scroll_down", "params": {}}
     if _SCROLL_UP.match(lower):
@@ -182,6 +263,22 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
         return {"action": "home", "params": {}}
     if _RECENTS.match(lower):
         return {"action": "recents", "params": {}}
+    if _NOTIFICATIONS.match(lower):
+        return {"action": "notifications", "params": {}}
+    if _SHOW_NUMBERS.match(lower):
+        return {"action": "show_numbers", "params": {}}
+    if _HIDE_NUMBERS.match(lower):
+        return {"action": "hide_numbers", "params": {}}
+    if _VOLUME_UP.match(lower):
+        return {"action": "volume_up", "params": {}}
+    if _VOLUME_DOWN.match(lower):
+        return {"action": "volume_down", "params": {}}
+    if _MUTE.match(lower):
+        return {"action": "mute", "params": {}}
+    if _FLASHLIGHT_ON.match(lower):
+        return {"action": "flashlight_on", "params": {}}
+    if _FLASHLIGHT_OFF.match(lower):
+        return {"action": "flashlight_off", "params": {}}
     if _STOP_DICTATION.match(lower):
         return {"action": "stop_dictation", "params": {}}
     if _START_DICTATION.match(lower):
@@ -199,6 +296,11 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
     m = _TAP_XY.match(phrase)
     if m:
         return {"action": "tap_xy", "params": {"x": int(m.group(1)), "y": int(m.group(2))}}
+    m = _TAP_NUMBER_PREFIX.match(phrase) or _TAP_NUMBER_SUFFIX.match(phrase)
+    if m:
+        number = int(m.group(1))
+        if number > 0:
+            return {"action": "tap_number", "params": {"number": number}}
     m = _TYPE_TEXT.match(phrase)
     if m:
         text = strip_quotes(m.group(1).strip())
@@ -437,7 +539,7 @@ def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dic
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.6.2 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.7.0 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
     parser.add_argument("--token", default=None,
                         help="bearer token (default: SKY_PILOT_TOKEN from .env)")

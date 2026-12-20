@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.6.2 Termux brain bridge.
+"""Freefall-Mobile v0.7.0 Termux brain bridge.
 
 Turns a spoken or typed request into a phone action using:
 
@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
-VERSION = "0.6.2"
+VERSION = "0.7.0"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -79,17 +79,27 @@ Actions and params:
 - screenshot   {}
 - tap_text     {"text": "<visible label or content description>"}
 - tap_xy       {"x": <int>, "y": <int>}
+- tap_number   {"number": <1..99>}
 - long_press   {"x": <int>, "y": <int>, "duration_ms": <450..2000>}
 - scroll_down  {}
 - scroll_up    {}
+- scroll_until_found {"text": "<visible text to find>"}
 - back         {}
 - home         {}
 - recents      {}
+- notifications {}
+- show_numbers {}
+- hide_numbers {}
 - type_text    {"text": "<exact text to type>"}
 - press_enter  {}   (submit search / IME enter)
 - submit_search {}  (submit search field or click Search/Go)
 - wait         {"ms": <500..4000>}
 - open_app     {"app": "<installed app name>"}
+- volume_up    {}
+- volume_down  {}
+- mute         {}
+- flashlight_on  {}
+- flashlight_off {}
 
 Rules:
 - Choose exactly one action per request.
@@ -240,6 +250,13 @@ def clean_params(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         duration = int(params.get("duration_ms", params.get("ms", 700)))
         return {"x": int(x), "y": int(y),
                 "duration_ms": max(450, min(2000, duration))}
+    if action == "tap_number":
+        number = params.get("number")
+        if isinstance(number, bool):
+            raise ValueError("tap_number number must be an integer")
+        return {"number": int(number)}
+    if action == "scroll_until_found":
+        return {"text": str(params.get("text", ""))}
     if action == "wait":
         ms = int(params.get("ms", params.get("duration", 1000)))
         return {"ms": max(500, min(4000, ms))}
@@ -270,6 +287,10 @@ def execute(
         return {"ok": False, "error": f"{action} requires non-empty text"}
     if action == "open_app" and not params.get("app", "").strip():
         return {"ok": False, "error": "open_app requires a non-empty app name"}
+    if action == "tap_number" and params.get("number", 0) <= 0:
+        return {"ok": False, "error": "tap_number requires a positive number"}
+    if action == "scroll_until_found" and not params.get("text", "").strip():
+        return {"ok": False, "error": "scroll_until_found requires non-empty text"}
     if action == "tap_xy" and (params["x"] < 0 or params["y"] < 0):
         return {"ok": False, "error": "tap_xy coordinates must be non-negative"}
     if action == "long_press" and (params["x"] < 0 or params["y"] < 0):

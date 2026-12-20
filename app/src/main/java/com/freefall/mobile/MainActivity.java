@@ -1,6 +1,7 @@
 package com.freefall.mobile;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
@@ -26,8 +27,13 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
 /**
- * SkyPilot-Mobile v0.6.2 setup screen.
+ * SkyPilot-Mobile v0.7.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
@@ -85,7 +91,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v0.6.2 \u2022 on-device screen agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v0.7.0 \u2022 on-device screen agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -200,7 +206,7 @@ public class MainActivity extends Activity {
         foot.setPadding(0, dp(14), 0, 0);
         root.addView(foot);
 
-        // ---- Appended v0.6.2 block (existing sections above are untouched) ----
+        // ---- Appended v0.7.0 block (existing sections above are untouched) ----
         addSectionLabel(root, "5. API Keys & Continuous Mic");
 
         CheckBox continuousMic = new CheckBox(this);
@@ -268,6 +274,21 @@ public class MainActivity extends Activity {
         tokenHint.setTextColor(0xFF64748B);
         tokenHint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(tokenHint);
+
+        Button chatHistoryButton = new Button(this);
+        chatHistoryButton.setText("Chat History");
+        chatHistoryButton.setAllCaps(false);
+        chatHistoryButton.setTextSize(13);
+        chatHistoryButton.setBackgroundColor(0xFF0F766E);
+        chatHistoryButton.setTextColor(Color.WHITE);
+        chatHistoryButton.setPadding(dp(12), dp(6), dp(12), dp(6));
+        chatHistoryButton.setMinimumHeight(0);
+        chatHistoryButton.setOnClickListener(v -> showChatHistoryDialog());
+        LinearLayout.LayoutParams chatLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chatLp.topMargin = dp(2);
+        chatLp.bottomMargin = dp(8);
+        root.addView(chatHistoryButton, chatLp);
 
         return scroll;
     }
@@ -468,6 +489,126 @@ public class MainActivity extends Activity {
         label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         label.setPadding(0, dp(8), 0, dp(6));
         root.addView(label);
+    }
+
+    private void showChatHistoryDialog() {
+        final List<JSONObject> sessions = ChatStore.listSessions(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(8), dp(20), dp(4));
+        if (sessions.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No saved sessions yet. Tap the floating orb and speak to start one.");
+            empty.setTextSize(14);
+            empty.setTextColor(0xFF475569);
+            empty.setPadding(0, dp(12), 0, dp(12));
+            content.addView(empty);
+        } else {
+            ScrollView listScroll = new ScrollView(this);
+            LinearLayout listBox = new LinearLayout(this);
+            listBox.setOrientation(LinearLayout.VERTICAL);
+            SimpleDateFormat fmt = new SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault());
+            for (JSONObject session : sessions) {
+                final String id = session.optString("id", "");
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, dp(8), 0, dp(8));
+                TextView summary = new TextView(this);
+                String title = session.optString("title", "").trim();
+                if (title.isEmpty()) {
+                    title = "Voice session";
+                }
+                long ts = session.optLong("updated_at", session.optLong("created_at", 0L));
+                String when = ts > 0 ? fmt.format(new Date(ts)) : "";
+                int turns = session.optInt("turns_count", 0);
+                summary.setText(title + "\n" + when + " \u2022 " + turns
+                        + (turns == 1 ? " turn" : " turns"));
+                summary.setTextSize(13);
+                summary.setTextColor(0xFF0F172A);
+                summary.setMaxLines(3);
+                row.addView(summary, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                Button viewBtn = new Button(this);
+                viewBtn.setText("View");
+                viewBtn.setAllCaps(false);
+                viewBtn.setTextSize(12);
+                viewBtn.setOnClickListener(v -> showSessionDetailDialog(id));
+                row.addView(viewBtn);
+                listBox.addView(row);
+            }
+            listScroll.addView(listBox);
+            content.addView(listScroll, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.min(dp(340), dp(52) * Math.max(1, sessions.size()))));
+        }
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Chat History")
+                .setView(content)
+                .setNegativeButton("Close", null)
+                .setNeutralButton("New Session", (d, which) -> {
+                    ChatStore.startSession(MainActivity.this);
+                    toast("New chat session started");
+                })
+                .setPositiveButton("Clear History", (d, which) -> confirmClearChatHistory())
+                .create();
+        dialog.show();
+    }
+
+    private void showSessionDetailDialog(String sessionId) {
+        JSONObject session = ChatStore.loadSession(this, sessionId);
+        StringBuilder sb = new StringBuilder();
+        if (session == null) {
+            sb.append("Session file not found.");
+        } else {
+            org.json.JSONArray turns = session.optJSONArray("turns");
+            if (turns == null || turns.length() == 0) {
+                sb.append("No turns saved in this session yet.");
+            } else {
+                for (int i = 0; i < turns.length(); i++) {
+                    JSONObject turn = turns.optJSONObject(i);
+                    if (turn == null) {
+                        continue;
+                    }
+                    String role = turn.optString("role", ChatStore.ROLE_USER);
+                    String label;
+                    if (ChatStore.ROLE_REPLY.equals(role)) {
+                        label = "SkyPilot";
+                    } else if (ChatStore.ROLE_ACTION.equals(role)) {
+                        label = "Action";
+                    } else {
+                        label = "You";
+                    }
+                    if (sb.length() > 0) {
+                        sb.append("\n\n");
+                    }
+                    sb.append(label).append(": ").append(turn.optString("text", ""));
+                }
+            }
+        }
+        TextView body = new TextView(this);
+        body.setText(sb.toString());
+        body.setTextSize(14);
+        body.setTextColor(0xFF0F172A);
+        body.setPadding(dp(20), dp(12), dp(20), dp(12));
+        ScrollView detailScroll = new ScrollView(this);
+        detailScroll.addView(body);
+        new AlertDialog.Builder(this)
+                .setTitle("Session")
+                .setView(detailScroll)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private void confirmClearChatHistory() {
+        new AlertDialog.Builder(this)
+                .setTitle("Clear Chat History")
+                .setMessage("Delete all saved voice chat sessions from this device?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear", (d, which) -> {
+                    ChatStore.clearAll(MainActivity.this);
+                    toast("Chat history cleared");
+                })
+                .show();
     }
 
     private void addButton(LinearLayout root, String text, View.OnClickListener listener) {

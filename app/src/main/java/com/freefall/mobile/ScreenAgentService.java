@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -13,6 +14,9 @@ import android.graphics.ColorSpace;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -65,12 +69,15 @@ import java.util.concurrent.TimeUnit;
  *   POST /command  -> {"action": "...", ...}
  *   POST /voice    -> {"text": "..."} instant command or queue for the brain
  *
- * Actions: read_screen, screenshot, tap_text, tap_xy, long_press, scroll_down,
- * scroll_up, back, home, recents, type_text, press_enter, submit_search, wait,
- * open_app. Every mutating action is checked by SafetyGate; risky ones return
- * {"needs_confirmation": true} until {"confirm": true}. PointerOverlay animates
- * every executed tap, long-press, focus click and swipe right before dispatch.
- * {"dry_run": true} reports what would happen without touching the screen.
+ * Actions: read_screen, screenshot, tap_text, tap_xy, tap_number, long_press,
+ * scroll_down, scroll_up, scroll_until_found, back, home, recents,
+ * notifications, show_numbers, hide_numbers, type_text, press_enter,
+ * submit_search, wait, open_app, volume_up, volume_down, mute, flashlight_on,
+ * flashlight_off. Every mutating action is checked by SafetyGate; risky ones
+ * return {"needs_confirmation": true} until {"confirm": true}. PointerOverlay
+ * animates every executed tap, long-press, focus click and swipe right before
+ * dispatch. {"dry_run": true} reports what would happen without touching the
+ * screen. Banking/UPI/password screens automatically pause screenshots.
  */
 public class ScreenAgentService extends AccessibilityService {
     private static final String TAG = "SkyPilotAgent";
@@ -78,9 +85,12 @@ public class ScreenAgentService extends AccessibilityService {
     private static final int MAX_ELEMENTS = 120;
     private static final int MAX_BODY_BYTES = 65536;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "read_screen", "screenshot", "tap_text", "tap_xy", "long_press",
-            "scroll_down", "scroll_up", "back", "home", "recents", "type_text",
-            "press_enter", "submit_search", "wait", "open_app"));
+            "read_screen", "screenshot", "tap_text", "tap_xy", "tap_number",
+            "long_press", "scroll_down", "scroll_up", "scroll_until_found",
+            "back", "home", "recents", "notifications", "show_numbers",
+            "hide_numbers", "type_text", "press_enter", "submit_search", "wait",
+            "open_app", "volume_up", "volume_down", "mute", "flashlight_on",
+            "flashlight_off"));
 
     private static volatile ScreenAgentService instance;
 
@@ -95,6 +105,8 @@ public class ScreenAgentService extends AccessibilityService {
     private String lastVoiceText = "";
     private long lastVoiceTs = 0L;
     private volatile long lastBridgePollTs = 0L;
+    private volatile String lastForegroundPackage = "";
+    private volatile JSONArray numberedTargets = new JSONArray();
 
     public static ScreenAgentService getInstance() {
         return instance;
@@ -123,6 +135,7 @@ public class ScreenAgentService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        NumberOverlay.hideNow();
         stopServer();
         workers.shutdownNow();
         if (instance == this) {
@@ -133,7 +146,19 @@ public class ScreenAgentService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // No event stream is needed: actions are pull-based over loopback HTTP.
+        if (event == null) {
+            return;
+        }
+        try {
+            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    || event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+                CharSequence pkg = event.getPackageName();
+                if (pkg != null && pkg.length() > 0) {
+                    lastForegroundPackage = pkg.toString();
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -364,7 +389,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.6.2");
+        o.put("version", "0.7.0");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
@@ -375,8 +400,10 @@ public class ScreenAgentService extends AccessibilityService {
         JSONObject o = healthJson();
         JSONArray actions = new JSONArray();
         for (String a : new String[]{"read_screen", "screenshot", "tap_text", "tap_xy",
-                "long_press", "scroll_down", "scroll_up", "back", "home", "recents",
-                "type_text", "press_enter", "submit_search", "wait", "open_app"}) {
+                "tap_number", "long_press", "scroll_down", "scroll_up", "scroll_until_found",
+                "back", "home", "recents", "notifications", "show_numbers", "hide_numbers",
+                "type_text", "press_enter", "submit_search", "wait", "open_app",
+                "volume_up", "volume_down", "mute", "flashlight_on", "flashlight_off"}) {
             actions.put(a);
         }
         o.put("actions", actions);
@@ -405,7 +432,31 @@ public class ScreenAgentService extends AccessibilityService {
             return err("unknown action: " + action + " (allowed: " + ACTIONS + ")");
         }
 
-        String risk = SafetyGate.riskReason(action, text);
+        JSONObject numberTarget = null;
+        int number = -1;
+        if ("tap_number".equals(action)) {
+            number = req.optInt("number", -1);
+            if (number <= 0) {
+                String rawNumber = req.optString("text", "").trim();
+                try {
+                    number = Integer.parseInt(rawNumber);
+                } catch (Exception ignored) {
+                    number = -1;
+                }
+            }
+            if (number <= 0) {
+                return err("tap_number requires a positive number (say \"show numbers\" first)");
+            }
+            numberTarget = findNumberedTarget(number);
+            if (numberTarget == null) {
+                return err("number #" + number + " is not on screen; say \"show numbers\" first");
+            }
+            text = numberTarget.optString("label", "");
+        }
+
+        String risk = "tap_number".equals(action)
+                ? SafetyGate.riskReason("tap_text", text)
+                : SafetyGate.riskReason(action, text);
         if (risk == null && "tap_xy".equals(action) && req.has("x") && req.has("y")) {
             // A coordinate tap on a risky button ("Pay now", "Delete") must ask too.
             int px = req.optInt("x", -1);
@@ -431,6 +482,10 @@ public class ScreenAgentService extends AccessibilityService {
             if ("tap_xy".equals(action)) {
                 o.put("x", req.optInt("x", -1));
                 o.put("y", req.optInt("y", -1));
+            } else if ("tap_number".equals(action) && numberTarget != null) {
+                o.put("number", number);
+                o.put("x", numberTarget.optInt("cx", -1));
+                o.put("y", numberTarget.optInt("cy", -1));
             }
             return o;
         }
@@ -460,6 +515,30 @@ public class ScreenAgentService extends AccessibilityService {
                 out = doTapText(text, pointerLabel(step, maxSteps,
                         "Tap: " + SafetyGate.shortText(text)));
                 break;
+            case "tap_number": {
+                int x = numberTarget.optInt("cx", -1);
+                int y = numberTarget.optInt("cy", -1);
+                String label = numberTarget.optString("label", "");
+                NumberOverlay.hide(this);
+                numberedTargets = new JSONArray();
+                if (x < 0 || y < 0) {
+                    return err("numbered element #" + number + " has no on-screen bounds");
+                }
+                boolean done = dispatchTapBlocking(x, y, pointerLabel(step, maxSteps,
+                        "Tap #" + number + ": " + SafetyGate.shortText(label)));
+                out = ok("tap_number");
+                out.put("number", number);
+                out.put("matched", label);
+                out.put("x", x);
+                out.put("y", y);
+                out.put("method", "gesture");
+                out.put("numbers_hidden", true);
+                if (!done) {
+                    out.put("ok", false);
+                    out.put("error", "gesture was not completed");
+                }
+                break;
+            }
             case "tap_xy": {
                 if (!req.has("x") || !req.has("y")) {
                     return err("tap_xy requires integer x and y");
@@ -511,6 +590,9 @@ public class ScreenAgentService extends AccessibilityService {
             case "scroll_up":
                 out = doScroll(false, pointerLabel(step, maxSteps, "Swipe: Scroll up"));
                 break;
+            case "scroll_until_found":
+                out = doScrollUntilFound(text, step, maxSteps);
+                break;
             case "back":
                 out = doGlobal("back", GLOBAL_ACTION_BACK);
                 break;
@@ -519,6 +601,33 @@ public class ScreenAgentService extends AccessibilityService {
                 break;
             case "recents":
                 out = doGlobal("recents", GLOBAL_ACTION_RECENTS);
+                break;
+            case "notifications":
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    return err("notifications requires Android 12+ (GLOBAL_ACTION_NOTIFICATIONS)");
+                }
+                out = doGlobal("notifications", GLOBAL_ACTION_NOTIFICATIONS);
+                break;
+            case "show_numbers":
+                out = doShowNumbers();
+                break;
+            case "hide_numbers":
+                out = doHideNumbers();
+                break;
+            case "volume_up":
+                out = doVolume(true);
+                break;
+            case "volume_down":
+                out = doVolume(false);
+                break;
+            case "mute":
+                out = doMute();
+                break;
+            case "flashlight_on":
+                out = doTorch(true);
+                break;
+            case "flashlight_off":
+                out = doTorch(false);
                 break;
             case "type_text": {
                 out = doTypeText(text, pointerLabel(step, maxSteps,
@@ -572,6 +681,24 @@ public class ScreenAgentService extends AccessibilityService {
             case "scroll_down":
             case "scroll_up":
                 return "scroll " + (action.endsWith("down") ? "down" : "up");
+            case "scroll_until_found":
+                return "scroll until \"" + req.optString("text", "") + "\" is visible";
+            case "tap_number":
+                return "tap numbered element #" + req.optInt("number", 0);
+            case "show_numbers":
+                return "show numbered badges on clickable elements";
+            case "hide_numbers":
+                return "hide numbered badges";
+            case "volume_up":
+            case "volume_down":
+                return "adjust media volume " + (action.endsWith("up") ? "up" : "down");
+            case "mute":
+                return "mute media volume";
+            case "flashlight_on":
+            case "flashlight_off":
+                return "turn the flashlight " + (action.endsWith("on") ? "on" : "off");
+            case "notifications":
+                return "open the notification shade";
             default:
                 return action;
         }
@@ -1238,6 +1365,213 @@ public class ScreenAgentService extends AccessibilityService {
         return out;
     }
 
+    private JSONObject doScrollUntilFound(String target, int step, int maxSteps) throws Exception {
+        String wanted = target == null ? "" : target.trim();
+        if (wanted.isEmpty()) {
+            return err("scroll_until_found requires text");
+        }
+        for (int attempt = 0; attempt <= 4; attempt++) {
+            Boolean found = onMain(() -> findTextNode(wanted) != null, Boolean.FALSE);
+            if (Boolean.TRUE.equals(found)) {
+                JSONObject out = ok("scroll_until_found");
+                out.put("found", true);
+                out.put("text", wanted);
+                out.put("attempts", attempt);
+                return out;
+            }
+            if (attempt >= 4) {
+                break;
+            }
+            doScroll(true, pointerLabel(step, maxSteps,
+                    "Find: " + SafetyGate.shortText(wanted)));
+            try {
+                Thread.sleep(700L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        JSONObject out = err("text not found after 4 scrolls: \"" + SafetyGate.shortText(wanted) + "\"");
+        out.put("found", false);
+        out.put("text", wanted);
+        out.put("attempts", 4);
+        return out;
+    }
+
+    private JSONObject doShowNumbers() throws Exception {
+        JSONObject collected = onMain(() -> {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) {
+                return err("no active window");
+            }
+            JSONArray marks = collectNumberedNodes(root);
+            numberedTargets = marks;
+            NumberOverlay.show(ScreenAgentService.this, marks);
+            JSONObject o = ok("show_numbers");
+            o.put("count", marks.length());
+            o.put("marks", marks);
+            return o;
+        }, errorNow("show_numbers", "main thread timeout"));
+        return collected;
+    }
+
+    private JSONArray collectNumberedNodes(AccessibilityNodeInfo root) {
+        JSONArray marks = new JSONArray();
+        if (root == null) {
+            return marks;
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int screenW = Math.max(1, dm.widthPixels);
+        int screenH = Math.max(1, dm.heightPixels);
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        int number = 0;
+        Set<String> seenBounds = new HashSet<>();
+        while (!queue.isEmpty() && visited < 4000 && number < 60) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            try {
+                int childCount = n.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = n.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+                if (!n.isClickable() || !n.isEnabled() || !n.isVisibleToUser()) {
+                    continue;
+                }
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() < 12 || r.height() < 12) {
+                    continue;
+                }
+                if (r.right <= 0 || r.bottom <= 0 || r.left >= screenW || r.top >= screenH) {
+                    continue;
+                }
+                String key = r.left + "," + r.top + "," + r.right + "," + r.bottom;
+                if (!seenBounds.add(key)) {
+                    continue;
+                }
+                number++;
+                JSONObject mark = new JSONObject();
+                String label = nodeLabel(n);
+                if (label.isEmpty()) {
+                    label = safe(n.getViewIdResourceName());
+                }
+                mark.put("number", number);
+                mark.put("label", clip(label, 80));
+                mark.put("cx", r.centerX());
+                mark.put("cy", r.centerY());
+                mark.put("x", r.left);
+                mark.put("y", r.top);
+                mark.put("w", r.width());
+                mark.put("h", r.height());
+                marks.put(mark);
+            } catch (Exception ignored) {
+            }
+        }
+        return marks;
+    }
+
+    private JSONObject doHideNumbers() throws Exception {
+        NumberOverlay.hide(this);
+        numberedTargets = new JSONArray();
+        JSONObject out = ok("hide_numbers");
+        out.put("hidden", true);
+        return out;
+    }
+
+    private JSONObject findNumberedTarget(int number) {
+        JSONArray marks = numberedTargets;
+        for (int i = 0; i < marks.length(); i++) {
+            JSONObject mark = marks.optJSONObject(i);
+            if (mark != null && mark.optInt("number", -1) == number) {
+                return mark;
+            }
+        }
+        return null;
+    }
+
+    private JSONObject doVolume(boolean up) {
+        String action = up ? "volume_up" : "volume_down";
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            return errorNow(action, "audio manager unavailable");
+        }
+        try {
+            int stream = AudioManager.STREAM_MUSIC;
+            am.adjustStreamVolume(stream, up ? AudioManager.ADJUST_RAISE
+                    : AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+            JSONObject out = ok(action);
+            out.put("stream", "music");
+            out.put("volume", am.getStreamVolume(stream));
+            out.put("max", am.getStreamMaxVolume(stream));
+            return out;
+        } catch (Exception e) {
+            return errorNow(action, "could not adjust volume: " + e.getMessage());
+        }
+    }
+
+    private JSONObject doMute() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            return errorNow("mute", "audio manager unavailable");
+        }
+        try {
+            int stream = AudioManager.STREAM_MUSIC;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI);
+            } else {
+                am.setStreamMute(stream, true);
+            }
+            JSONObject out = ok("mute");
+            out.put("stream", "music");
+            out.put("muted", true);
+            return out;
+        } catch (Exception e) {
+            return errorNow("mute", "could not mute volume: " + e.getMessage());
+        }
+    }
+
+    private JSONObject doTorch(boolean on) {
+        String action = on ? "flashlight_on" : "flashlight_off";
+        CameraManager cm = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+        if (cm == null) {
+            return errorNow(action, "camera manager unavailable");
+        }
+        try {
+            String torchCamera = null;
+            for (String id : cm.getCameraIdList()) {
+                CameraCharacteristics chars = cm.getCameraCharacteristics(id);
+                Boolean flash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                if (!Boolean.TRUE.equals(flash)) {
+                    continue;
+                }
+                Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+                boolean back = facing != null
+                        && facing == CameraCharacteristics.LENS_FACING_BACK;
+                if (torchCamera == null || back) {
+                    torchCamera = id;
+                }
+                if (back) {
+                    break;
+                }
+            }
+            if (torchCamera == null) {
+                return errorNow(action, "no flashlight is available on this device");
+            }
+            cm.setTorchMode(torchCamera, on);
+            JSONObject out = ok(action);
+            out.put("torch", on);
+            out.put("camera", torchCamera);
+            return out;
+        } catch (Exception e) {
+            return errorNow(action, "flashlight unavailable: " + e.getMessage());
+        }
+    }
+
     private JSONObject doGlobal(String action, int globalAction) {
         Boolean done = onMain(() -> performGlobalAction(globalAction), Boolean.FALSE);
         try {
@@ -1585,6 +1919,44 @@ public class ScreenAgentService extends AccessibilityService {
     // ------------------------------------------------------------ screenshot
 
     /**
+     * True while the foreground app is a protected banking/UPI/payment app or
+     * the active window contains a password input field. Screenshots and chat
+     * memory writes are paused for the whole time this returns true.
+     */
+    public static boolean isProtectedScreenActive() {
+        final ScreenAgentService svc = instance;
+        if (svc == null) {
+            return false;
+        }
+        Boolean active = svc.onMain(() -> {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            String pkg = svc.lastForegroundPackage;
+            if (root != null && root.getPackageName() != null) {
+                pkg = root.getPackageName().toString();
+            }
+            if (SafetyGate.isProtectedPackage(pkg)
+                    || SafetyGate.isProtectedPackage(svc.lastForegroundPackage)) {
+                return true;
+            }
+            return root != null && SafetyGate.containsPasswordField(root);
+        }, Boolean.FALSE);
+        return Boolean.TRUE.equals(active);
+    }
+
+    /**
+     * Banking / UPI Auto-Shield screenshot entry point. Returns null while a
+     * protected banking/UPI/password screen is active; otherwise returns a
+     * resized JPEG base64 string (or "" when capture is unavailable/fails).
+     */
+    public static String takeScreenshot() {
+        if (isProtectedScreenActive()) {
+            Log.i(TAG, "screenshot paused: protected banking/UPI/password screen");
+            return null;
+        }
+        return captureScreenshotBase64Internal();
+    }
+
+    /**
      * Captures the current display through AccessibilityService.takeScreenshot
      * on Android 11+ (API 30+) with no MediaProjection dialog and no root.
      * Returns a resized JPEG (max 720px wide, quality 70) as base64, or "" on
@@ -1592,6 +1964,10 @@ public class ScreenAgentService extends AccessibilityService {
      * gracefully fall back to text-only screen reading.
      */
     public static String captureScreenshotBase64() {
+        return takeScreenshot();
+    }
+
+    private static String captureScreenshotBase64Internal() {
         final ScreenAgentService svc = instance;
         if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return "";

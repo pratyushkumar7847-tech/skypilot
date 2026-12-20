@@ -1,6 +1,13 @@
 package com.freefall.mobile;
 
+import android.content.Context;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -9,6 +16,11 @@ import java.util.regex.Pattern;
  * read-only actions run freely; actions that can pay, send, delete, uninstall
  * or enter credentials require an explicit confirmation ({"confirm": true}).
  * Dry-run is handled by the caller and never performs the action.
+ *
+ * v0.7.0 also provides the Banking / UPI Auto-Shield: known banking, UPI,
+ * payment and wallet packages (plus any active screen with a password input
+ * field) are treated as protected. While protected, screenshots are paused
+ * and chat memory writes are skipped.
  */
 public final class SafetyGate {
     private static final Pattern RISKY = Pattern.compile(
@@ -23,6 +35,42 @@ public final class SafetyGate {
                     + "sign in|signing in|log in|logging in|login|unsubscribe|resend|place order|order now|"
                     + "confirm order|cancel subscription|cancel account|deactivate account"
                     + ")\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Set<String> PROTECTED_PACKAGES = new HashSet<>(Arrays.asList(
+            "com.google.android.apps.nbu.paisa.user",
+            "com.google.android.apps.payments",
+            "com.phonepe.app",
+            "net.one97.paytm",
+            "in.org.npci.upiapp",
+            "com.csam.icici.bank.imobile",
+            "com.sbi.lotusintouch",
+            "com.snapwork.hdfc",
+            "com.hdfcbank.payzapp",
+            "com.axis.mobile",
+            "com.kotak.bank",
+            "com.idfcfirstbank.ace",
+            "com.amazon.mShop.android.shopping.wallet",
+            "com.freecharge.android",
+            "com.mobikwik_new",
+            "com.paytm.pgsdk",
+            "com.cred",
+            "com.razorpay.payments",
+            "com.paypal.android.p2pmobile",
+            "com.bankofbaroda.mconnect",
+            "com.yesbank.yespay",
+            "com.dbs.in.digitalbanking",
+            "com.hsbc.hsbcindia",
+            "com.scb.scbmobile",
+            "com.bank.sbi.yono",
+            "com.sbi.yono",
+            "com.icici.smartbank",
+            "com.rblbank.mobilebanking"
+    ));
+
+    private static final Pattern PROTECTED_NAME_HINT = Pattern.compile(
+            "(?:^|[\\._])(bank|banking|upi|paytm|phonepe|gpay|wallet|payments?|neobank)(?:[\\._]|$)"
+                    + "|paisa|mobikwik|freecharge|razorpay|payzapp|smartbank|mobilebank",
             Pattern.CASE_INSENSITIVE);
 
     private SafetyGate() {
@@ -58,5 +106,71 @@ public final class SafetyGate {
     public static String shortText(String text) {
         String t = text == null ? "" : text.trim().replaceAll("\\s+", " ");
         return t.length() > 60 ? t.substring(0, 57) + "..." : t;
+    }
+
+    // ----------------------------------------------------- banking / UPI shield
+
+    /** True for a known banking/UPI/payment/wallet package or package-name hint. */
+    public static boolean isProtectedPackage(String packageName) {
+        if (packageName == null) {
+            return false;
+        }
+        String pkg = packageName.trim().toLowerCase(Locale.ROOT);
+        if (pkg.isEmpty()) {
+            return false;
+        }
+        if (PROTECTED_PACKAGES.contains(pkg)) {
+            return true;
+        }
+        return PROTECTED_NAME_HINT.matcher(pkg).find();
+    }
+
+    /** True when the accessibility node is a password-style input field. */
+    public static boolean isPasswordField(AccessibilityNodeInfo node) {
+        if (node == null) {
+            return false;
+        }
+        try {
+            return node.isPassword();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Scans the active window (bounded BFS) for any password input field. */
+    public static boolean containsPasswordField(AccessibilityNodeInfo root) {
+        if (root == null) {
+            return false;
+        }
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 3000) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            try {
+                if (isPasswordField(n)) {
+                    return true;
+                }
+                int childCount = n.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = n.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    /** True while the current foreground screen is protected (banking/UPI/password). */
+    public static boolean isShieldActive(Context context) {
+        try {
+            return ScreenAgentService.isProtectedScreenActive();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 }

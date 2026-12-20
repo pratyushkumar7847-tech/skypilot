@@ -1,4 +1,4 @@
-// Freefall-Mobile v0.6.2 - plain Java Android app, no third-party dependencies.
+// Freefall-Mobile v0.7.0 - plain Java Android app, no third-party dependencies.
 plugins {
     id 'com.android.application' version '8.5.2' apply false
 }

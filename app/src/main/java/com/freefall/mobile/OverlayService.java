@@ -85,7 +85,6 @@ public class OverlayService extends Service {
     private static final long SPEECH_SAFETY_TIMEOUT_MS = 15000L;
     private static final long IDLE_TUCK_DELAY_MS = 5000L;
     private static final long DONE_AUTO_RETURN_MS = 1900L;
-    private static final long REPLY_BUBBLE_MS = 6000L;
     private static final int PEEK_WIDTH_DP = 12;
     private static final int PEEK_HEIGHT_DP = 52;
     public static final String ACTION_PREVIEW_STATE = "com.freefall.mobile.action.PREVIEW_STATE";
@@ -128,8 +127,6 @@ public class OverlayService extends Service {
     private ValueAnimator slideAnimator;
     private View edgeTab;
     private WindowManager.LayoutParams edgeTabParams;
-    private TextView replyBubbleView;
-    private WindowManager.LayoutParams replyBubbleParams;
     private int bubbleSize;
     private int edgeMargin;
     private int screenWidth;
@@ -188,8 +185,6 @@ public class OverlayService extends Service {
     };
 
     private final Runnable idleTuckRunnable = () -> maybeTuckOrb();
-
-    private final Runnable hideReplyRunnable = () -> removeReplyBubble();
 
     @Override
     public void onCreate() {
@@ -279,7 +274,6 @@ public class OverlayService extends Service {
             mainHandler.removeCallbacks(speechSafetyRunnable);
             speechSafetyRunnable = null;
         }
-        mainHandler.removeCallbacks(hideReplyRunnable);
         if (voiceSpeaker != null) {
             voiceSpeaker.shutdown();
             voiceSpeaker = null;
@@ -289,7 +283,6 @@ public class OverlayService extends Service {
             beepSilencer = null;
         }
         removeConfirm();
-        removeReplyBubble();
         removeEdgeTab();
         unregisterScreenReceiver();
         destroySpeechRecognizer();
@@ -566,6 +559,7 @@ public class OverlayService extends Service {
         micPinnedOn = true;
         sessionActive = true;
         continuousListening = true;
+        ChatStore.startSession(this);
         listening = false;
         speaking = false;
         actionRunning = false;
@@ -591,6 +585,7 @@ public class OverlayService extends Service {
         actionRunning = false;
         dictationMode = false;
         speechSequence++;
+        ChatStore.endSession();
         if (voiceSpeaker != null) {
             voiceSpeaker.stop();
         }
@@ -604,7 +599,6 @@ public class OverlayService extends Service {
         }
         refreshBeepSilence();
         removeConfirm();
-        removeReplyBubble();
         if (speechRecognizer != null) {
             try {
                 speechRecognizer.cancel();
@@ -1052,6 +1046,7 @@ public class OverlayService extends Service {
             continueAfterTurn(SILENCE_RESTART_MS);
             return;
         }
+        ChatStore.logUser(this, trimmed);
         if (isVoiceHideAlias(trimmed)) {
             hideOrbByVoice();
             return;
@@ -1511,6 +1506,7 @@ public class OverlayService extends Service {
         }
         if (resp.optBoolean("ok", false)) {
             String action = resp.optString("action", "");
+            logExecutedAction(resp);
             if ("screenshot".equals(action)) {
                 if (resp.optBoolean("dry_run", false)) {
                     toast("Dry run: would " + resp.optString("would_run", "take a screenshot"));
@@ -1565,6 +1561,32 @@ public class OverlayService extends Service {
         continueAfterTurn(RESTART_BACKOFF_MS);
     }
 
+    private void logExecutedAction(JSONObject resp) {
+        if (resp == null || !resp.optBoolean("ok", false)
+                || resp.optBoolean("dry_run", false)) {
+            return;
+        }
+        String action = resp.optString("action", "").trim();
+        if (action.isEmpty() || "reply".equals(action) || "done".equals(action)
+                || "voice".equals(action)) {
+            return;
+        }
+        StringBuilder line = new StringBuilder(action);
+        String matched = resp.optString("matched", "").trim();
+        if (!matched.isEmpty()) {
+            line.append(": ").append(SafetyGate.shortText(matched));
+        } else if (resp.has("x") && resp.has("y")) {
+            line.append(" (").append(resp.optInt("x")).append(',')
+                    .append(resp.optInt("y")).append(')');
+        } else {
+            String target = resp.optString("text", "").trim();
+            if (!target.isEmpty()) {
+                line.append(": ").append(SafetyGate.shortText(target));
+            }
+        }
+        ChatStore.logAction(this, line.toString());
+    }
+
     private static String summarizeReadScreen(JSONObject resp) {
         String reply = resp.optString("reply", "").trim();
         if (!reply.isEmpty()) {
@@ -1610,24 +1632,22 @@ public class OverlayService extends Service {
     }
 
     /**
-     * Shows the reply in a dismissible translucent bubble, pauses the speech
-     * recognizer, speaks the reply (Gemini TTS with Android TTS fallback), and
-     * resumes listening cleanly once playback finishes.
+     * Speaks the reply only (Gemini TTS Aoede with Android TTS fallback),
+     * pauses the speech recognizer, and resumes listening once playback
+     * finishes. No floating text bubble is shown over apps.
      */
     private void speakReplyAndContinue(final String text) {
         speakReplyAndContinue(text, true);
     }
 
-    private void speakReplyAndContinue(final String text, final boolean showBubble) {
+    private void speakReplyAndContinue(final String text, final boolean ignoredShowBubble) {
         final String reply = text == null ? "" : text.trim();
         if (reply.isEmpty()) {
             refreshBeepSilence();
             continueAfterTurn(SILENCE_RESTART_MS);
             return;
         }
-        if (showBubble) {
-            showReplyBubble(reply);
-        }
+        ChatStore.logReply(this, reply);
         cancelIdleTuck();
         mainHandler.removeCallbacks(restartListeningRunnable);
         listening = false;
@@ -1703,78 +1723,6 @@ public class OverlayService extends Service {
         };
         mainHandler.postDelayed(speechSafetyRunnable, SPEECH_SAFETY_TIMEOUT_MS);
         voiceSpeaker.speak(reply, finishSpeaking);
-    }
-
-    private void showReplyBubble(final String text) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post(() -> showReplyBubble(text));
-            return;
-        }
-        removeReplyBubble();
-        if (text == null || text.trim().isEmpty()) {
-            return;
-        }
-        TextView bubbleText = new TextView(this);
-        bubbleText.setText(text.trim());
-        bubbleText.setTextSize(14);
-        bubbleText.setTextColor(Color.WHITE);
-        bubbleText.setPadding(dp(14), dp(10), dp(14), dp(10));
-        bubbleText.setMaxLines(5);
-        bubbleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xCC0F172A);
-        bg.setCornerRadius(dp(14));
-        bubbleText.setBackground(bg);
-        bubbleText.setElevation(dp(8));
-        bubbleText.setClickable(true);
-        bubbleText.setContentDescription("SkyPilot reply. Tap to dismiss.");
-        bubbleText.setOnClickListener(v -> removeReplyBubble());
-
-        int maxWidth = Math.min(screenWidth - dp(32), dp(300));
-        bubbleText.setMaxWidth(Math.max(dp(80), maxWidth));
-        bubbleText.measure(
-                View.MeasureSpec.makeMeasureSpec(Math.max(dp(80), maxWidth), View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int measuredW = bubbleText.getMeasuredWidth();
-        int measuredH = bubbleText.getMeasuredHeight();
-
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                Math.max(dp(80), measuredW), ViewGroup.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        int orbX = bubbleParams == null ? screenWidth - bubbleSize : bubbleParams.x;
-        int orbY = bubbleParams == null ? screenHeight / 3 : bubbleParams.y;
-        boolean leftSide = (orbX + bubbleSize / 2) < screenWidth / 2;
-        int x = leftSide ? orbX + bubbleSize + dp(8) : orbX - measuredW - dp(8);
-        x = clamp(x, dp(8), Math.max(dp(8), screenWidth - measuredW - dp(8)));
-        int y = clamp(orbY, dp(16), Math.max(dp(16), screenHeight - measuredH - dp(16)));
-        lp.x = x;
-        lp.y = y;
-        try {
-            windowManager.addView(bubbleText, lp);
-            replyBubbleView = bubbleText;
-            replyBubbleParams = lp;
-            mainHandler.removeCallbacks(hideReplyRunnable);
-            mainHandler.postDelayed(hideReplyRunnable, REPLY_BUBBLE_MS);
-        } catch (Exception e) {
-            Log.w(TAG, "cannot show reply bubble", e);
-        }
-    }
-
-    private void removeReplyBubble() {
-        mainHandler.removeCallbacks(hideReplyRunnable);
-        if (replyBubbleView != null) {
-            try {
-                windowManager.removeView(replyBubbleView);
-            } catch (Exception ignored) {
-            }
-            replyBubbleView = null;
-            replyBubbleParams = null;
-        }
     }
 
     // ------------------------------------------------ idle auto-hide edge peek
@@ -2136,9 +2084,16 @@ public class OverlayService extends Service {
             JSONObject resp;
             try {
                 JSONObject req = new JSONObject();
-                req.put("action", action);
+                String requestAction = action;
+                if ("tap_number".equals(action) && x >= 0 && y >= 0) {
+                    // Number badges are already resolved to exact coordinates;
+                    // replay the confirmed click as a coordinate tap.
+                    requestAction = "tap_xy";
+                }
+                req.put("action", requestAction);
                 req.put("text", text);
-                if ("tap_xy".equals(action) && x >= 0 && y >= 0) {
+                if (("tap_xy".equals(requestAction) || "tap_number".equals(action))
+                        && x >= 0 && y >= 0) {
                     req.put("x", x);
                     req.put("y", y);
                 }
@@ -2159,6 +2114,7 @@ public class OverlayService extends Service {
                     toast("Screen Agent not reachable");
                     continueAfterTurn(RESTART_BACKOFF_MS);
                 } else if (finalResp.optBoolean("ok", false)) {
+                    logExecutedAction(finalResp);
                     setOrbState(JellyOrbView.State.DONE);
                     toast(finalResp.optBoolean("dry_run", false)
                             ? "Dry run: would " + finalResp.optString("would_run", action)
