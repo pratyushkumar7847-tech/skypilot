@@ -1580,9 +1580,13 @@ public class MainActivity extends Activity {
                         toast("Key cannot be empty");
                         return;
                     }
-                    SecureVault.saveKey(this, SecureVault.KEY_1, k);
-                    toast("API key saved securely");
-                    refreshStatus();
+                    try {
+                        SecureVault.saveKey(this, SecureVault.KEY_1, k);
+                        toast("API key saved securely");
+                        refreshStatus();
+                    } catch (Exception e) {
+                        toast("Could not save key: " + e.getMessage());
+                    }
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
