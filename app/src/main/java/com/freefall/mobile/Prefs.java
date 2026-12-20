@@ -9,7 +9,6 @@ public final class Prefs {
     private static final String KEY_DRY_RUN = "dry_run";
     private static final String KEY_CONTINUOUS_MIC = "continuous_mic";
     private static final String KEY_VOICE_REPLIES = "voice_replies";
-    private static final String KEY_LIVE_VIDEO_MODE = "live_video_mode";
     private static final String KEY_VOICE_MACROS_JSON = "voice_macros_json";
     private static final String KEY_STUDY_MODE = "study_mode";
     private static final String KEY_LOCAL_MCP_ENABLED = "local_mcp_enabled";
@@ -56,19 +55,6 @@ public final class Prefs {
                 .apply();
     }
 
-    /** Gemini Live 1 FPS video + full-duplex audio mode. Default OFF. */
-    public static boolean isLiveVideoMode(Context context) {
-        SharedPreferences sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
-        return sp.getBoolean(KEY_LIVE_VIDEO_MODE, false);
-    }
-
-    public static void setLiveVideoMode(Context context, boolean enabled) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_LIVE_VIDEO_MODE, enabled)
-                .apply();
-    }
-
     /** Saved Custom Voice Macros JSON. */
     public static String getVoiceMacrosJson(Context context) {
         return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -82,7 +68,7 @@ public final class Prefs {
                 .apply();
     }
 
-    /** Study Mode: voice notes append to /sdcard/Download/SkyPilot_Notes.md. */
+    /** Study Mode: voice notes append to /sdcard/Download/Stardive_Notes.md. */
     public static boolean isStudyMode(Context context) {
         return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
                 .getBoolean(KEY_STUDY_MODE, false);

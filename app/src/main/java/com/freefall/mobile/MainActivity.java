@@ -9,7 +9,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -34,18 +33,17 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * SkyPilot-Mobile v1.0.0 setup screen.
+ * Stardive v1.1.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
- * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
+ * the screen agent on 127.0.0.1:8765 and the status-bar pill overlay.
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 42;
-    private static final int REQ_MEDIA_PROJECTION = 43;
     private TextView statusView;
     private TextView agentView;
-    private TextView bubbleView;
-    private JellyOrbView previewOrb;
+    private TextView pillView;
+    private StatusBarIslandOverlay previewPill;
     private TextView previewLabel;
     private EditText key1Input;
     private EditText key2Input;
@@ -53,8 +51,11 @@ public class MainActivity extends Activity {
     private CheckBox pinLockToggle;
     private TextView vaultStatus;
     private TextView testStatus;
-    private CheckBox liveVideoCheckbox;
-    private boolean suppressLiveVideoToggle = false;
+    private EditText baseUrlInput;
+    private EditText modelInput;
+    private EditText providerKeyInput;
+    private TextView providerStatus;
+    private String currentProviderId = ProviderEngine.PRESET_GEMINI;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,19 +75,7 @@ public class MainActivity extends Activity {
         refreshStatus();
         checkAgent();
         refreshVaultStatus();
-        syncLiveVideoCheckbox();
-    }
-
-    private void syncLiveVideoCheckbox() {
-        if (liveVideoCheckbox == null) {
-            return;
-        }
-        boolean live = Prefs.isLiveVideoMode(this);
-        if (liveVideoCheckbox.isChecked() != live) {
-            suppressLiveVideoToggle = true;
-            liveVideoCheckbox.setChecked(live);
-            suppressLiveVideoToggle = false;
-        }
+        refreshProviderStatus();
     }
 
     private View buildUi() {
@@ -101,14 +90,14 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView title = new TextView(this);
-        title.setText("SkyPilot");
+        title.setText("Stardive");
         title.setTextSize(26);
         title.setTextColor(0xFF0F172A);
         title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v1.0.0 \u2022 Set-of-Mark AI agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v1.1.0 \u2022 Set-of-Mark AI agent + Stardive status-bar pill\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -140,29 +129,30 @@ public class MainActivity extends Activity {
             }
         });
         TextView accHint = new TextView(this);
-        accHint.setText("In Accessibility, choose Installed apps \u2192 SkyPilot Screen Agent and turn it on. "
+        accHint.setText("In Accessibility, choose Installed apps \u2192 Stardive Screen Agent and turn it on. "
                 + "This enables the local agent on 127.0.0.1:8765.");
         accHint.setTextSize(13);
         accHint.setTextColor(0xFF64748B);
         accHint.setPadding(dp(2), dp(2), dp(2), dp(12));
         root.addView(accHint);
 
-        addSectionLabel(root, "2. Floating jelly orb");
-        bubbleView = new TextView(this);
-        bubbleView.setTextSize(13);
-        bubbleView.setTextColor(0xFF334155);
-        bubbleView.setPadding(dp(2), 0, dp(2), dp(8));
-        root.addView(bubbleView);
+        addSectionLabel(root, "2. Floating status pill");
+        pillView = new TextView(this);
+        pillView.setTextSize(13);
+        pillView.setTextColor(0xFF334155);
+        pillView.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(pillView);
 
         LinearLayout previewRow = new LinearLayout(this);
         previewRow.setOrientation(LinearLayout.HORIZONTAL);
         previewRow.setGravity(Gravity.CENTER_VERTICAL);
-        previewOrb = new JellyOrbView(this);
-        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(84), dp(84));
-        orbLp.rightMargin = dp(12);
-        previewRow.addView(previewOrb, orbLp);
+        previewPill = new StatusBarIslandOverlay(this);
+        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pillLp.rightMargin = dp(12);
+        previewRow.addView(previewPill, pillLp);
         previewLabel = new TextView(this);
-        previewLabel.setText("Live orb preview: IDLE\nCycle all 7 states instantly -\nno API key or Termux needed.");
+        previewLabel.setText("Live pill preview: IDLE\nCycle all 7 states instantly -\nno API key or Termux needed.");
         previewLabel.setTextSize(13);
         previewLabel.setTextColor(0xFF475569);
         previewLabel.setLineSpacing(dp(2), 1f);
@@ -170,22 +160,22 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(previewRow, matchWrap(0, 0, 0, dp(10)));
 
-        addButton(root, "Preview Orb States (cycle all 7)", v -> previewNextOrbState());
-        addButton(root, "Start floating bubble", v -> startBubble());
-        addButton(root, "Stop floating bubble", v -> {
+        addButton(root, "Preview Pill States (cycle all 7)", v -> previewNextPillState());
+        addButton(root, "Start floating status pill", v -> startPill());
+        addButton(root, "Stop floating status pill", v -> {
             stopService(new Intent(this, OverlayService.class));
-            toast("Bubble stopped");
+            toast("Status pill stopped");
             refreshStatus();
         });
-        TextView bubbleHint = new TextView(this);
-        bubbleHint.setText("Tap the docked jelly orb, say \u201cscroll down\u201d, \u201ctap Settings\u201d, "
+        TextView pillHint = new TextView(this);
+        pillHint.setText("Tap the Stardive status-bar pill, say \u201cscroll down\u201d, \u201ctap Settings\u201d, "
                 + "\u201ctap 540 1200\u201d, \u201cback\u201d, \u201chome\u201d, \u201cread screen\u201d or \u201ctype hello\u201d. "
-                + "Anything else is queued for the Termux brain. Risky actions ask for confirmation on screen. "
-                + "Long-press the floating orb to cycle its 7 live states.");
-        bubbleHint.setTextSize(13);
-        bubbleHint.setTextColor(0xFF64748B);
-        bubbleHint.setPadding(dp(2), dp(2), dp(2), dp(12));
-        root.addView(bubbleHint);
+                + "Tap again to expand with Mute and Stop controls. Anything else is queued for the Termux brain. "
+                + "Risky actions ask for confirmation on screen.");
+        pillHint.setTextSize(13);
+        pillHint.setTextColor(0xFF64748B);
+        pillHint.setPadding(dp(2), dp(2), dp(2), dp(12));
+        root.addView(pillHint);
 
         addSectionLabel(root, "3. Safety");
         CheckBox dryRun = new CheckBox(this);
@@ -242,24 +232,8 @@ public class MainActivity extends Activity {
                 Prefs.setVoiceRepliesEnabled(MainActivity.this, isChecked));
         root.addView(voiceReplies);
 
-        liveVideoCheckbox = new CheckBox(this);
-        liveVideoCheckbox.setText("Live Video Mode (Gemini Live 1 FPS)");
-        liveVideoCheckbox.setTextSize(14);
-        liveVideoCheckbox.setChecked(Prefs.isLiveVideoMode(this));
-        liveVideoCheckbox.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressLiveVideoToggle) {
-                return;
-            }
-            if (isChecked) {
-                requestLiveVideoMode();
-            } else {
-                disableLiveVideoMode();
-            }
-        });
-        root.addView(liveVideoCheckbox);
-
         TextView vaultHint = new TextView(this);
-        vaultHint.setText("Tap the floating orb once for hands-free continuous listening; tap again to stop. "
+        vaultHint.setText("Tap the Stardive status pill for hands-free continuous listening; tap Stop to collapse and stop. "
                 + "Saved Gemini keys are encrypted on-device with Android Keystore AES/GCM. "
                 + "Optional PIN lock uses PBKDF2-HMAC-SHA256 + salt. Keys are never shown or logged.");
         vaultHint.setTextSize(13);
@@ -325,7 +299,7 @@ public class MainActivity extends Activity {
 
         // ---- v1.0.0 controls appended cleanly to Section 5 ----
         TextView v1Label = new TextView(this);
-        v1Label.setText("v1.0.0: Pro Voice, Macros, Study Mode & Local MCP");
+        v1Label.setText("v1.1.0: Pro Voice, Macros, Study Mode & Local MCP");
         v1Label.setTextSize(14);
         v1Label.setTextColor(0xFF0F172A);
         v1Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
@@ -333,7 +307,7 @@ public class MainActivity extends Activity {
         root.addView(v1Label);
 
         CheckBox proVoice = new CheckBox(this);
-        proVoice.setText("Pro Voice Typing (spelling polish + live orb glow)");
+        proVoice.setText("Pro Voice Typing (spelling polish + clean spacing)");
         proVoice.setTextSize(14);
         proVoice.setChecked(Prefs.isProVoiceTyping(this));
         proVoice.setOnCheckedChangeListener((buttonView, isChecked) ->
@@ -341,7 +315,7 @@ public class MainActivity extends Activity {
         root.addView(proVoice);
 
         CheckBox studyMode = new CheckBox(this);
-        studyMode.setText("Study Mode (voice notes -> /sdcard/Download/SkyPilot_Notes.md)");
+        studyMode.setText("Study Mode (voice notes -> /sdcard/Download/Stardive_Notes.md)");
         studyMode.setTextSize(14);
         studyMode.setChecked(Prefs.isStudyMode(this));
         studyMode.setOnCheckedChangeListener((buttonView, isChecked) -> {
@@ -362,25 +336,165 @@ public class MainActivity extends Activity {
         addButton(root, "Add Voice Macro", v -> showAddMacroDialog());
         addButton(root, "Manage Voice Macros", v -> showMacrosDialog());
         addButton(root, "Battery -> Unrestricted (disable battery optimization)", v -> openBatteryUnrestricted());
-        addButton(root, "Add SkyPilot Home Widget (2x1 dark glass)", v -> requestWidgetPin());
+        addButton(root, "Add Stardive Home Widget (2x1 dark glass)", v -> requestWidgetPin());
 
         TextView v1Hint = new TextView(this);
         v1Hint.setText("Macros: say \"save macro morning open YouTube search news\" then \"run macro morning\"; "
                 + "AI plans automatically if the screen changed. Study notes append to "
-                + "/sdcard/Download/SkyPilot_Notes.md. The loopback /mcp endpoint serves the "
+                + "/sdcard/Download/Stardive_Notes.md. The loopback /mcp endpoint serves the "
                 + "same local agent on http://127.0.0.1:8765/mcp.");
         v1Hint.setTextSize(13);
         v1Hint.setTextColor(0xFF64748B);
         v1Hint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(v1Hint);
 
+        // ---- v1.1.0 controls appended cleanly to Section 5 ----
+        TextView v11Label = new TextView(this);
+        v11Label.setText("v1.1.0: BYOK Provider Engine & Ad-Free AI Browser");
+        v11Label.setTextSize(14);
+        v11Label.setTextColor(0xFF0F172A);
+        v11Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        v11Label.setPadding(0, dp(8), 0, dp(6));
+        root.addView(v11Label);
+
+        ProviderEngine.Config initialCfg = ProviderEngine.load(this);
+        currentProviderId = initialCfg.providerId;
+
+        for (ProviderEngine.Preset preset : ProviderEngine.presets()) {
+            String label = preset.label;
+            if (preset.isLocal()) {
+                label = "Local Server (" + preset.baseUrl + ")";
+            }
+            addButton(root, "Preset: " + label, v -> selectProviderPreset(preset.id));
+        }
+
+        baseUrlInput = new EditText(this);
+        baseUrlInput.setHint("Provider Base URL");
+        baseUrlInput.setText(initialCfg.baseUrl);
+        baseUrlInput.setTextSize(13);
+        baseUrlInput.setSingleLine(true);
+        baseUrlInput.setPadding(dp(6), dp(8), dp(6), dp(8));
+        root.addView(baseUrlInput, matchWrap(0, 0, 0, dp(6)));
+
+        modelInput = new EditText(this);
+        modelInput.setHint("Model ID");
+        modelInput.setText(initialCfg.model);
+        modelInput.setTextSize(13);
+        modelInput.setSingleLine(true);
+        modelInput.setPadding(dp(6), dp(8), dp(6), dp(8));
+        root.addView(modelInput, matchWrap(0, 0, 0, dp(6)));
+
+        providerKeyInput = makeSecretField("Provider API Key (masked, encrypted)");
+        root.addView(providerKeyInput, matchWrap(0, 0, 0, dp(6)));
+
+        providerStatus = new TextView(this);
+        providerStatus.setTextSize(13);
+        providerStatus.setTextColor(0xFF334155);
+        providerStatus.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(providerStatus);
+        refreshProviderStatus();
+
+        addButton(root, "Save Provider Config", v -> saveProviderConfig());
+        addButton(root, "Test Provider", v -> testProviderConfig());
+        addButton(root, "Open Ad-Free Browser", v -> AdFreeAiBrowserActivity.open(this, "https://www.google.com"));
+
+        TextView v11Hint = new TextView(this);
+        v11Hint.setText("BYOK Provider Engine: pick a preset or enter any OpenAI-compatible Base URL + Model ID + API Key. "
+                + "Keys are encrypted with Android Keystore AES/GCM/NoPadding and never logged. "
+                + "Ad-Free Browser blocks ad/tracker/video-ad requests and hides ad containers with CSS + MutationObserver. "
+                + "Agent tools: open_adfree_browser, extract_web_elements, click_web_id, type_web_id.");
+        v11Hint.setTextSize(13);
+        v11Hint.setTextColor(0xFF64748B);
+        v11Hint.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(v11Hint);
+
         return scroll;
+    }
+
+    private void selectProviderPreset(String presetId) {
+        ProviderEngine.Preset preset = ProviderEngine.preset(presetId);
+        currentProviderId = preset.id;
+        if (baseUrlInput != null) {
+            baseUrlInput.setText(preset.baseUrl);
+        }
+        if (modelInput != null) {
+            modelInput.setText(preset.model);
+        }
+        try {
+            ProviderEngine.savePreset(this, preset.id);
+        } catch (Exception e) {
+            toast("Could not save preset: " + sanitizeVaultError(e));
+        }
+        refreshProviderStatus();
+        toast("Provider preset: " + preset.label);
+    }
+
+    private void saveProviderConfig() {
+        String base = baseUrlInput == null ? "" : baseUrlInput.getText().toString().trim();
+        String model = modelInput == null ? "" : modelInput.getText().toString().trim();
+        String key = providerKeyInput == null ? "" : providerKeyInput.getText().toString().trim();
+        try {
+            ProviderEngine.save(this, currentProviderId, base, model, key);
+            if (providerKeyInput != null) {
+                providerKeyInput.setText("");
+            }
+            refreshProviderStatus();
+            toast("Provider config saved");
+        } catch (Exception e) {
+            refreshProviderStatus();
+            toast("Provider save error: " + sanitizeVaultError(e, key));
+        }
+    }
+
+    private void testProviderConfig() {
+        if (testStatus != null) {
+            testStatus.setText("Provider test: testing...");
+        }
+        final String base = baseUrlInput == null ? "" : baseUrlInput.getText().toString().trim();
+        final String model = modelInput == null ? "" : modelInput.getText().toString().trim();
+        final String key = providerKeyInput == null ? "" : providerKeyInput.getText().toString().trim();
+        new Thread(() -> {
+            String result;
+            try {
+                ProviderEngine.save(MainActivity.this, currentProviderId, base, model, key);
+                result = GeminiClient.testKey(MainActivity.this);
+            } catch (Exception e) {
+                result = "Provider test failed: " + sanitizeVaultError(e, key);
+            }
+            final String finalResult = result;
+            runOnUiThread(() -> {
+                if (providerKeyInput != null && !key.isEmpty()) {
+                    providerKeyInput.setText("");
+                }
+                refreshProviderStatus();
+                if (testStatus != null) {
+                    testStatus.setText("Provider test: " + finalResult);
+                }
+                toast(finalResult);
+            });
+        }, "stardive-provider-test").start();
+    }
+
+    private void refreshProviderStatus() {
+        if (providerStatus == null) {
+            return;
+        }
+        ProviderEngine.Config cfg = ProviderEngine.load(this);
+        currentProviderId = cfg.providerId;
+        ProviderEngine.Preset preset = ProviderEngine.preset(cfg.providerId);
+        String keyState = cfg.isGemini()
+                ? (ProviderEngine.isConfigured(this) ? "Gemini key(s) saved" : "no Gemini key saved")
+                : (cfg.apiKey.isEmpty() ? (cfg.isLocal() ? "key optional" : "key not saved") : "key saved (encrypted)");
+        providerStatus.setText("Provider: " + preset.label
+                + " \u2022 Base URL: " + cfg.baseUrl
+                + " \u2022 Model: " + cfg.model
+                + " \u2022 " + keyState);
     }
 
     private void copyMcpConfig() {
         String config = "{\n"
                 + "  \"mcpServers\": {\n"
-                + "    \"skypilot\": {\n"
+                + "    \"stardive\": {\n"
                 + "      \"command\": \"python3\",\n"
                 + "      \"args\": [\"~/freefall-mobile/android_mcp.py\"],\n"
                 + "      \"env\": {\"SKY_PILOT_TOKEN\": \"<copy local token>\"}\n"
@@ -390,7 +504,7 @@ public class MainActivity extends Activity {
         try {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("SkyPilot MCP config", config));
+                cm.setPrimaryClip(ClipData.newPlainText("Stardive MCP config", config));
                 toast("MCP config copied");
             }
         } catch (Exception e) {
@@ -463,7 +577,7 @@ public class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             } catch (Exception e2) {
-                toast("Open Settings > Apps > SkyPilot > Battery > Unrestricted");
+                toast("Open Settings > Apps > Stardive > Battery > Unrestricted");
             }
         }
     }
@@ -476,93 +590,14 @@ public class MainActivity extends Activity {
                 if (manager != null && manager.isRequestPinAppWidgetSupported()) {
                     ComponentName provider = new ComponentName(this, SkyPilotWidgetProvider.class);
                     if (manager.requestPinAppWidget(provider, null, null)) {
-                        toast("Add SkyPilot widget to home screen");
+                        toast("Add Stardive widget to home screen");
                         return;
                     }
                 }
             } catch (Exception ignored) {
             }
         }
-        toast("Long-press home screen > Widgets > SkyPilot");
-    }
-
-    private void requestLiveVideoMode() {
-        if (!Settings.canDrawOverlays(this)) {
-            toast("Grant overlay permission first");
-            setLiveCheckboxSilently(false);
-            return;
-        }
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                != PackageManager.PERMISSION_GRANTED) {
-            toast("Grant microphone permission first");
-            setLiveCheckboxSilently(false);
-            requestRuntimePermissions();
-            return;
-        }
-        try {
-            MediaProjectionManager manager = (MediaProjectionManager)
-                    getSystemService(Context.MEDIA_PROJECTION_SERVICE);
-            if (manager == null) {
-                toast("Screen capture is not available on this device");
-                setLiveCheckboxSilently(false);
-                return;
-            }
-            startActivityForResult(manager.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
-        } catch (Exception e) {
-            toast("Could not request screen capture consent: " + e.getMessage());
-            setLiveCheckboxSilently(false);
-        }
-    }
-
-    private void disableLiveVideoMode() {
-        Prefs.setLiveVideoMode(this, false);
-        if (isBubbleRunning()) {
-            try {
-                Intent stop = new Intent(this, OverlayService.class);
-                stop.setAction(OverlayService.ACTION_STOP_LIVE);
-                startService(stop);
-            } catch (Exception ignored) {
-            }
-        }
-        toast("Live video mode off");
-    }
-
-    private void setLiveCheckboxSilently(boolean checked) {
-        if (liveVideoCheckbox == null) {
-            return;
-        }
-        suppressLiveVideoToggle = true;
-        liveVideoCheckbox.setChecked(checked);
-        suppressLiveVideoToggle = false;
-    }
-
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_MEDIA_PROJECTION) {
-            return;
-        }
-        if (resultCode != RESULT_OK || data == null) {
-            Prefs.setLiveVideoMode(this, false);
-            setLiveCheckboxSilently(false);
-            toast("Screen capture consent cancelled");
-            return;
-        }
-        Prefs.setLiveVideoMode(this, true);
-        setLiveCheckboxSilently(true);
-        try {
-            Intent live = new Intent(this, OverlayService.class);
-            live.setAction(OverlayService.ACTION_START_LIVE);
-            live.putExtra(OverlayService.EXTRA_MEDIA_PROJECTION_RESULT_CODE, resultCode);
-            live.putExtra(OverlayService.EXTRA_MEDIA_PROJECTION_DATA, data);
-            startForegroundService(live);
-            toast("Live video mode enabled");
-        } catch (Exception e) {
-            Prefs.setLiveVideoMode(this, false);
-            setLiveCheckboxSilently(false);
-            toast("Could not start Live Video Mode: " + e.getMessage());
-        }
-        refreshStatus();
+        toast("Long-press home screen > Widgets > Stardive");
     }
 
     private EditText makeSecretField(String hint) {
@@ -770,7 +805,7 @@ public class MainActivity extends Activity {
         content.setPadding(dp(20), dp(8), dp(20), dp(4));
         if (sessions.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("No saved sessions yet. Tap the floating orb and speak to start one.");
+            empty.setText("No saved sessions yet. Tap the Stardive status pill and speak to start one.");
             empty.setTextSize(14);
             empty.setTextColor(0xFF475569);
             empty.setPadding(0, dp(12), 0, dp(12));
@@ -844,7 +879,7 @@ public class MainActivity extends Activity {
                     String role = turn.optString("role", ChatStore.ROLE_USER);
                     String label;
                     if (ChatStore.ROLE_REPLY.equals(role)) {
-                        label = "SkyPilot";
+                        label = "Stardive";
                     } else if (ChatStore.ROLE_ACTION.equals(role)) {
                         label = "Action";
                     } else {
@@ -909,33 +944,36 @@ public class MainActivity extends Activity {
         boolean mic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
         boolean acc = isAccessibilityEnabled();
-        boolean running = isBubbleRunning();
+        boolean running = isPillRunning();
         StringBuilder sb = new StringBuilder();
         sb.append(overlay ? "\u2713" : "\u2717").append(" Overlay permission\n");
         sb.append(acc ? "\u2713" : "\u2717").append(" Accessibility service (Screen Agent)\n");
         sb.append(mic ? "\u2713" : "\u2717").append(" Microphone permission\n");
         sb.append("\u2022 Dry-run: ").append(Prefs.isDryRun(this) ? "ON" : "OFF").append("\n");
-        sb.append("\u2022 Floating bubble: ").append(running ? "running" : "stopped");
+        sb.append("\u2022 Status pill: ").append(running ? "running" : "stopped");
         statusView.setText(sb.toString());
-        bubbleView.setText(running
-                ? "Orb is active. Drag it to an edge; tap to talk, long-press to preview states."
-                : "Orb is not running. Start it below or use the live preview above.");
+        pillView.setText(running
+                ? "Status pill is active. Tap to talk, tap again to expand Mute and Stop."
+                : "Status pill is not running. Start it below or use the live preview above.");
     }
 
-    private void previewNextOrbState() {
-        if (previewOrb == null) {
+    private void previewNextPillState() {
+        if (previewPill == null) {
             return;
         }
-        JellyOrbView.State state = previewOrb.cycleState();
+        StatusBarIslandOverlay.State[] states = StatusBarIslandOverlay.State.values();
+        previewStateIndex = (previewStateIndex + 1) % states.length;
+        StatusBarIslandOverlay.State state = states[previewStateIndex];
+        previewPill.setState(state);
         if (previewLabel != null) {
-            previewLabel.setText("Live orb preview: " + state.name()
+            previewLabel.setText("Live pill preview: " + state.name()
                     + "\nCycle all 7 states instantly -\nno API key or Termux needed.");
         }
-        if (isBubbleRunning()) {
+        if (isPillRunning()) {
             try {
                 Intent update = new Intent(this, OverlayService.class);
                 update.setAction(OverlayService.ACTION_PREVIEW_STATE);
-                update.putExtra(OverlayService.EXTRA_ORB_STATE, state.name());
+                update.putExtra(OverlayService.EXTRA_PILL_STATE, state.name());
                 startService(update);
             } catch (Exception ignored) {
             }
@@ -965,7 +1003,9 @@ public class MainActivity extends Activity {
         return false;
     }
 
-    private boolean isBubbleRunning() {
+    private int previewStateIndex = 0;
+
+    private boolean isPillRunning() {
         android.app.ActivityManager am =
                 (android.app.ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
         if (am == null) {
@@ -1000,7 +1040,7 @@ public class MainActivity extends Activity {
         requestPermissions(perms.toArray(new String[0]), REQ_PERMISSIONS);
     }
 
-    private void startBubble() {
+    private void startPill() {
         if (!Settings.canDrawOverlays(this)) {
             toast("Grant overlay permission first");
             Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -1014,14 +1054,14 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             requestRuntimePermissions();
-            toast("Grant microphone permission, then start the bubble again");
+            toast("Grant microphone permission, then start the status pill again");
             return;
         }
         try {
             startForegroundService(new Intent(this, OverlayService.class));
-            toast("Floating bubble started");
+            toast("Status pill started");
         } catch (Exception e) {
-            toast("Could not start bubble: " + e.getMessage());
+            toast("Could not start status pill: " + e.getMessage());
         }
     }
 
@@ -1043,7 +1083,7 @@ public class MainActivity extends Activity {
                         : "\u2717 Agent responded with an error: " + health.optString("error", "unknown");
             } catch (Exception e) {
                 text = "\u2717 Agent offline. Enable the Accessibility service "
-                        + "\u201cSkyPilot Screen Agent\u201d, then check again.";
+                        + "\u201cStardive Screen Agent\u201d, then check again.";
             }
             final String finalText = text;
             runOnUiThread(() -> agentView.setText(finalText));

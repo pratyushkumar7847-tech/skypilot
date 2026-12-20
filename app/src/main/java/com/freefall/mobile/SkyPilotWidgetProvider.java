@@ -10,7 +10,7 @@ import android.os.Build;
 import android.widget.RemoteViews;
 
 /**
- * Compact 2x1 dark-glass home screen widget (v1.0.0) for 1-tap SkyPilot
+ * Compact 2x1 dark-glass home screen widget (v1.1.0) for 1-tap Stardive
  * start/stop. Pure Android framework AppWidgetProvider (no AndroidX).
  */
 public class SkyPilotWidgetProvider extends AppWidgetProvider {
@@ -34,7 +34,6 @@ public class SkyPilotWidgetProvider extends AppWidgetProvider {
             boolean running = OverlayService.isRunning();
             try {
                 if (running) {
-                    Prefs.setLiveVideoMode(app, false);
                     app.stopService(new Intent(app, OverlayService.class));
                 } else {
                     Intent start = new Intent(app, OverlayService.class);
@@ -67,7 +66,7 @@ public class SkyPilotWidgetProvider extends AppWidgetProvider {
         boolean running = OverlayService.isRunning();
         RemoteViews views = new RemoteViews(context.getPackageName(),
                 R.layout.skypilot_widget);
-        views.setTextViewText(R.id.widget_title, "SkyPilot");
+        views.setTextViewText(R.id.widget_title, "Stardive");
         views.setTextViewText(R.id.widget_status, running ? "ON \u2022 listening" : "OFF \u2022 tap to start");
         views.setTextViewText(R.id.widget_toggle, running ? "STOP" : "START");
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;

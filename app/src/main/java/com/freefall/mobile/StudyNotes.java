@@ -20,13 +20,13 @@ import java.util.Locale;
  * Study-Mode Voice Notes writer (v1.0.0).
  *
  * Appends timestamped Markdown notes to
- * /sdcard/Download/SkyPilot_Notes.md. Tries the direct public Download path
+ * /sdcard/Download/Stardive_Notes.md. Tries the direct public Download path
  * first (Android 8/9 with storage permission or unrestricted file access) and
  * falls back to MediaStore.Downloads on Android 10+ so no third-party library
  * or elevated permission is required.
  */
 public final class StudyNotes {
-    public static final String FILE_NAME = "SkyPilot_Notes.md";
+    public static final String FILE_NAME = "Stardive_Notes.md";
     public static final String DISPLAY_PATH = "/sdcard/Download/" + FILE_NAME;
 
     private StudyNotes() {
@@ -63,7 +63,7 @@ public final class StudyNotes {
                 boolean fresh = !file.exists();
                 try (FileOutputStream out = new FileOutputStream(file, true)) {
                     if (fresh) {
-                        out.write(("# SkyPilot Study Notes\n\n").getBytes(StandardCharsets.UTF_8));
+                        out.write(("# Stardive Study Notes\n\n").getBytes(StandardCharsets.UTF_8));
                     }
                     out.write(line.getBytes(StandardCharsets.UTF_8));
                     out.flush();
@@ -125,7 +125,7 @@ public final class StudyNotes {
             if (out == null) {
                 return new Result(false, DISPLAY_PATH, "MediaStore stream unavailable");
             }
-            out.write(("# SkyPilot Study Notes\n\n" + line).getBytes(StandardCharsets.UTF_8));
+            out.write(("# Stardive Study Notes\n\n" + line).getBytes(StandardCharsets.UTF_8));
             out.flush();
         }
         return new Result(true, DISPLAY_PATH, null);

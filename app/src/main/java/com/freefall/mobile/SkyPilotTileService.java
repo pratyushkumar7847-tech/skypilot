@@ -7,10 +7,9 @@ import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
 /**
- * Quick Settings tile (API 24+) to toggle SkyPilot ON / OFF.
+ * Quick Settings tile (API 24+) to toggle Stardive ON / OFF.
  *
- * ON starts the floating orb foreground service; OFF stops it completely
- * (including any active Gemini Live video/audio session).
+ * ON starts the floating status-pill foreground service; OFF stops it completely.
  */
 public class SkyPilotTileService extends TileService {
 
@@ -25,7 +24,6 @@ public class SkyPilotTileService extends TileService {
         super.onClick();
         boolean running = OverlayService.isRunning();
         if (running) {
-            Prefs.setLiveVideoMode(this, false);
             try {
                 stopService(new Intent(this, OverlayService.class));
             } catch (Exception ignored) {
@@ -59,7 +57,7 @@ public class SkyPilotTileService extends TileService {
             }
             boolean running = OverlayService.isRunning();
             tile.setState(running ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
-            tile.setLabel(running ? "SkyPilot ON" : "SkyPilot");
+            tile.setLabel(running ? "Stardive ON" : "Stardive");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.setSubtitle(running ? "Tap to turn off" : "Tap to turn on");
             }

@@ -1,4 +1,4 @@
-"""Zero-dependency Python smoke tests for SkyPilot/MCP instant commands.
+"""Zero-dependency Python smoke tests for Stardive/MCP instant commands.
 
 Run with: python3 -m unittest discover -s tests -v
 """
@@ -449,15 +449,55 @@ class InstantCommandSmokeTest(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertTrue(out.get("cancelled"))
 
-    def test_version_100(self):
-        self.assertEqual(android_mcp.VERSION, "1.0.0")
-        self.assertEqual(brain_bridge.VERSION, "1.0.0")
-        self.assertEqual(android_mcp.SERVER_INFO["name"], "skypilot")
+    def test_v11_browser_actions(self):
+        for action in ("open_adfree_browser", "extract_web_elements",
+                       "click_web_id", "type_web_id"):
+            self.assertIn(action, android_mcp.ACTIONS)
+            self.assertIn(action, brain_bridge.ACTIONS)
+
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        out = brain_bridge.execute(phone, {"action": "open_adfree_browser",
+                                           "params": {"url": "example.com"}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "open_adfree_browser")
+        self.assertEqual(phone.calls[-1]["url"], "https://example.com")
+        out = brain_bridge.execute(phone, {"action": "extract_web_elements", "params": {}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "extract_web_elements")
+        out = brain_bridge.execute(phone, {"action": "click_web_id", "params": {"id": 7}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["id"], 7)
+        out = brain_bridge.execute(phone, {"action": "click_web_id", "params": {"id": 0}})
+        self.assertFalse(out["ok"])
+        out = brain_bridge.execute(phone, {"action": "type_web_id",
+                                           "params": {"id": 3, "text": "hello"}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["id"], 3)
+        self.assertEqual(phone.calls[-1]["text"], "hello")
+        out = brain_bridge.execute(phone, {"action": "type_web_id",
+                                           "params": {"id": 3, "text": ""}})
+        self.assertFalse(out["ok"])
+        out = brain_bridge.execute(phone, {"action": "open_adfree_browser", "params": {}})
+        self.assertFalse(out["ok"])
+
+    def test_version_110(self):
+        self.assertEqual(android_mcp.VERSION, "1.1.0")
+        self.assertEqual(brain_bridge.VERSION, "1.1.0")
+        self.assertEqual(android_mcp.SERVER_INFO["name"], "stardive")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, ".github", "workflows", "build_apk.yml"),
                   encoding="utf-8") as fh:
             workflow = fh.read()
-        self.assertIn("tag_name: v1.0.0", workflow)
+        self.assertIn("tag_name: v1.1.0", workflow)
+        self.assertIn("stardive-v1.1.0-", workflow)
         self.assertIn("ANDROID_KEYSTORE_BASE64", workflow)
         self.assertIn("assembleRelease", workflow)
         self.assertIn("assembleDebug", workflow)

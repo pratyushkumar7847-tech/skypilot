@@ -5,7 +5,7 @@ plugins {
 // Optional release signing: CI/workflows inject these env vars from repository
 // secrets only when a release keystore is configured. Secrets and keystores
 // are never committed; when unset the workflow builds the clean debug APK.
-def releaseKeystorePath = System.getenv("SKYPILOT_KEYSTORE_FILE")
+def releaseKeystorePath = System.getenv("STARDRIVE_KEYSTORE_FILE")
 def hasReleaseKeystore = releaseKeystorePath != null
         && !releaseKeystorePath.trim().isEmpty()
         && file(releaseKeystorePath).exists()
@@ -18,17 +18,17 @@ android {
         applicationId "com.freefall.mobile"
         minSdk 26
         targetSdk 34
-        versionCode 12
-        versionName "1.0.0"
+        versionCode 13
+        versionName "1.1.0"
     }
 
     signingConfigs {
         if (hasReleaseKeystore) {
             release {
                 storeFile file(releaseKeystorePath)
-                storePassword System.getenv("SKYPILOT_KEYSTORE_PASSWORD")
-                keyAlias System.getenv("SKYPILOT_KEY_ALIAS")
-                keyPassword System.getenv("SKYPILOT_KEY_PASSWORD")
+                storePassword System.getenv("STARDRIVE_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("STARDRIVE_KEY_ALIAS")
+                keyPassword System.getenv("STARDRIVE_KEY_PASSWORD")
             }
         }
     }

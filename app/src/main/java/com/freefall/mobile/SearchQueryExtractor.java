@@ -28,7 +28,7 @@ public final class SearchQueryExtractor {
                     + "dekhao|dekhna|batao|bata\\s*do|please|zara|thoda)";
 
     private static final Pattern PREFIX_POLITE = Pattern.compile(
-            "^(?:hey\\s+(?:skypilot|freefall)[,\\s]+|skypilot[,\\s]+|please\\s+)+",
+            "^(?:hey\\s+(?:stardive|skypilot|freefall)[,\\s]+|skypilot[,\\s]+|please\\s+)+",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern PREFIX_APP_LOC_GO = Pattern.compile(
             "^" + PLATFORM + "\\s+" + LOC + "\\s+" + GO + "\\s+",

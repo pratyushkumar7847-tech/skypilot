@@ -1,16 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="12"
-    android:versionName="1.0.0">
+    android:versionCode="13"
+    android:versionName="1.1.0">
 
-    <!-- Floating bubble + on-device speech recognition -->
+    <!-- Floating status pill + on-device speech recognition -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Loopback agent plus optional direct Gemini HTTPS/RFC6455 WebSocket (Live mode). -->
+    <!-- Loopback agent, BYOK provider HTTPS and ad-free browser. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
@@ -41,13 +40,18 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".AdFreeAiBrowserActivity"
+            android:exported="false"
+            android:label="Stardive Ad-Free Browser" />
+
         <service
             android:name=".OverlayService"
             android:exported="false"
-            android:foregroundServiceType="specialUse|microphone|mediaProjection">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating SkyPilot voice and live-screen agent orb" />
+                android:value="Floating Stardive voice and status-bar pill agent" />
         </service>
 
         <receiver

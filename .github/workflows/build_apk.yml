@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
       - name: Byte-compile bridge and MCP server
         run: python3 -m py_compile brain_bridge.py android_mcp.py
-      - name: Instant commands, Hinglish aliases, v1.0.0 rules and safety gate smoke test
+      - name: Instant commands, Hinglish aliases, v1.1.0 rules, browser actions and safety gate smoke test
         run: |
           python3 - <<'PY'
           import android_mcp, brain_bridge
@@ -68,8 +68,11 @@ jobs:
           assert brain_bridge.is_sensitive_label("Enter OTP") is True
           for term in ("paise", "bhugtan", "pin", "hatao", "bhejo"):
               assert brain_bridge.risk_reason("tap_text", term) is not None, term
-          assert android_mcp.VERSION == "1.0.0"
-          assert brain_bridge.VERSION == "1.0.0"
+          for action in ("open_adfree_browser", "extract_web_elements", "click_web_id", "type_web_id"):
+              assert action in android_mcp.ACTIONS, action
+          assert android_mcp.VERSION == "1.1.0"
+          assert brain_bridge.VERSION == "1.1.0"
+          assert android_mcp.SERVER_INFO["name"] == "stardive"
           print("python smoke tests passed")
           PY
       - name: Run Python unit smoke tests
@@ -115,14 +118,14 @@ jobs:
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] \
              && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            KEYSTORE="$RUNNER_TEMP/skypilot-release.keystore"
+            KEYSTORE="$RUNNER_TEMP/stardive-release.keystore"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
             chmod 600 "$KEYSTORE"
             {
-              echo "SKYPILOT_KEYSTORE_FILE=$KEYSTORE"
-              echo "SKYPILOT_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
-              echo "SKYPILOT_KEY_ALIAS=$ANDROID_KEY_ALIAS"
-              echo "SKYPILOT_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+              echo "STARDRIVE_KEYSTORE_FILE=$KEYSTORE"
+              echo "STARDRIVE_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+              echo "STARDRIVE_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+              echo "STARDRIVE_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
             } >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "Release signing secrets detected: building signed release APK."
@@ -156,7 +159,7 @@ jobs:
             find app/build/outputs/apk -type f -name '*.apk' 2>/dev/null || true
             exit 1
           fi
-          NAME="skypilot-v1.0.0-$KIND.apk"
+          NAME="stardive-v1.1.0-$KIND.apk"
           cp "$SRC" "$NAME"
           echo "path=$NAME" >> "$GITHUB_OUTPUT"
           echo "kind=$KIND" >> "$GITHUB_OUTPUT"
@@ -164,7 +167,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: skypilot-v1.0.0-${{ steps.apk.outputs.kind }}-apk
+          name: stardive-v1.1.0-${{ steps.apk.outputs.kind }}-apk
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
 
@@ -172,23 +175,22 @@ jobs:
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: SkyPilot v1.0.0
+          tag_name: v1.1.0
+          name: Stardive v1.1.0
           body: |
-            SkyPilot v1.0.0 APK built by GitHub Actions.
+            Stardive v1.1.0 APK built by GitHub Actions.
 
             APK type: `${{ steps.apk.outputs.kind }}` (a signed release APK when Android keystore repository secrets are configured, otherwise a clean debug APK fallback).
 
-            - Set-of-Mark AI Vision: crisp [1]/[2]/[3] boxes on outbound screenshots for clickable nodes, compact 1-line UI element list and tap_id(id).
-            - Check-Then-Act: ~400ms post-tap verification comparing UI-tree + active-window signatures and returning [TAP_HAD_NO_EFFECT] when unchanged.
-            - Clean Search Query Extractor Rule: type_text types clean keywords only, stripping wrappers/fillers such as "YouTube mein jaakar search karo", "dikhao" and "kholo".
-            - update_plan self-checklist (up to 30 steps), one-line screen digests, mid-task "wo nahi" correction blacklist + back() recovery, and zoom_region 2x crop-and-zoom.
-            - open_deep_link(uri), hand_to_user pause on password/OTP/banking screens with the hard Banking/UPI Auto-Shield, and tainted-run confirmation before Send/Post/Delete.
-            - 2-Word Early Start from onPartialResults for explicitly named apps plus a 3-second cancellable auto-countdown on Send/Post/Delete (Banking/UPI hard-blocked).
-            - Compact 2x1 dark-glass SkyPilot home screen widget for 1-tap start/stop, Quick Settings tile, and expanded 30-step agent loop.
-            - Pro Voice Typing, onRmsChanged live glow on the Chrome liquid-glass 4-star orb, custom Voice Macros with screen-fingerprint AI fallback, Study-Mode voice notes in /sdcard/Download/SkyPilot_Notes.md, Local /mcp endpoint ON/OFF toggle with Copy MCP Config, and Battery -> Unrestricted shortcut.
-            - User-facing labels cleaned to SkyPilot; Android package ID remains unchanged.
+            - Full Stardive rebrand (package/applicationId `com.freefall.mobile` unchanged).
+            - Exact 132dp x 32dp flat #000000 top-center status-bar pill with the 3-path white voice wave mark; tap to spring-morph to 280dp x 60dp with Mute and Stop controls.
+            - Removed Gemini Live video, MediaProjection screen streaming and InkOverlay; silent Accessibility screen reading, voice/TTS Aoede and ChatStore remain.
+            - Android 16 touch-freeze safety guards: all full-screen overlays are non-touchable/non-focusable, plus 3x Volume Down hardware emergency kill switch and persistent notification "STOP ALL OVERLAYS" action.
+            - BYOK Provider Engine (pure Java HttpURLConnection): Gemini REST plus any OpenAI-compatible endpoint with presets for Gemini REST, OpenRouter, DeepSeek, OpenAI, Claude (OpenRouter) and Local Server (`http://127.0.0.1:8080/v1`); API keys encrypted with Android Keystore AES/GCM/NoPadding and never logged.
+            - Ad-Free AI Browser (plain WebView, two-layer blocking): network interception of ad/tracker/video-ad requests plus CSS + MutationObserver cosmetic hiding, blocked-ads counter pill, and AI web control tools `open_adfree_browser(url)`, `extract_web_elements()`, `click_web_id(id)`, `type_web_id(id, text)`.
+            - Retains all v1.0.0 features: Set-of-Mark AI Vision, Check-Then-Act, clean search query extractor, update_plan self-checklist, zoom_region, deep links, hand_to_user, SafetyGate, voice macros, Study Mode (`/sdcard/Download/Stardive_Notes.md`), widget, Quick Settings tile and Local `/mcp` endpoint.
+            - Python static guard tests cover removed MediaProjection/InkOverlay references, full-screen overlay touchability, ad-blocker URL matching and BYOK provider URL/config builders.
 
-            Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions (and Add the 2x1 widget if wanted) inside the app.
+            Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions (and add the 2x1 Stardive widget if wanted) inside the app.
           files: ${{ steps.apk.outputs.path }}
           make_latest: true

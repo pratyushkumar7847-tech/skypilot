@@ -8,7 +8,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * SkyPilot-style instant commands: a small English + Indian-English/Hinglish
+ * Stardive-style instant commands: a small English + Indian-English/Hinglish
  * grammar resolved locally in well under a millisecond, before any model or
  * network call.
  *
@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  */
 public final class InstantCommands {
     private static final Pattern POLITE = Pattern.compile(
-            "^(?:please\\s+|hey\\s+(?:skypilot|freefall)[,\\s]+|(?:skypilot|freefall)[,\\s]+|can you\\s+|could you\\s+)+",
+            "^(?:please\\s+|hey\\s+(?:stardive|skypilot|freefall)[,\\s]+|(?:stardive|skypilot|freefall)[,\\s]+|can you\\s+|could you\\s+)+",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PLEASE_SUFFIX = Pattern.compile("\\s+please[.!]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SCREENSHOT = Pattern.compile(

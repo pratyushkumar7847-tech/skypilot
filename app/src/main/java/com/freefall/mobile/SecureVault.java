@@ -34,11 +34,13 @@ public final class SecureVault {
     public static final String KEY_1 = "GEMINI_API_KEY_1";
     public static final String KEY_2 = "GEMINI_API_KEY_2";
     public static final String LOCAL_TOKEN = "LOCAL_AGENT_TOKEN";
+    public static final String PROVIDER_API_KEY = "PROVIDER_API_KEY";
 
     private static final String FILE = "skypilot_secure_vault";
     private static final String PREF_KEY_1 = "enc_gemini_api_key_1";
     private static final String PREF_KEY_2 = "enc_gemini_api_key_2";
     private static final String PREF_KEY_TOKEN = "enc_local_agent_token";
+    private static final String PREF_PROVIDER_KEY = "enc_provider_api_key";
     private static final String PREF_PIN_ENABLED = "pin_enabled";
     private static final String PREF_PIN_SALT = "pin_salt";
     private static final String PREF_PIN_VERIFIER = "pin_verifier";
@@ -78,6 +80,9 @@ public final class SecureVault {
         }
         if (LOCAL_TOKEN.equals(keyName)) {
             return PREF_KEY_TOKEN;
+        }
+        if (PROVIDER_API_KEY.equals(keyName)) {
+            return PREF_PROVIDER_KEY;
         }
         throw new IllegalArgumentException("unknown vault key");
     }
@@ -189,6 +194,7 @@ public final class SecureVault {
         }
         String existing1 = loadPlain(context, PREF_KEY_1);
         String existing2 = loadPlain(context, PREF_KEY_2);
+        String existingProvider = loadPlain(context, PREF_PROVIDER_KEY);
         byte[] salt = new byte[SALT_BYTES];
         new SecureRandom().nextBytes(salt);
         byte[] derived = derivePinBytes(pin, salt);
@@ -206,6 +212,9 @@ public final class SecureVault {
             if (existing2 != null) {
                 storePlain(context, PREF_KEY_2, existing2);
             }
+            if (existingProvider != null) {
+                storePlain(context, PREF_PROVIDER_KEY, existingProvider);
+            }
         } finally {
             Arrays.fill(derived, (byte) 0);
         }
@@ -221,6 +230,7 @@ public final class SecureVault {
         }
         String existing1 = loadPlain(context, PREF_KEY_1);
         String existing2 = loadPlain(context, PREF_KEY_2);
+        String existingProvider = loadPlain(context, PREF_PROVIDER_KEY);
         prefs(context).edit()
                 .remove(PREF_PIN_ENABLED)
                 .remove(PREF_PIN_SALT)
@@ -232,6 +242,9 @@ public final class SecureVault {
         }
         if (existing2 != null) {
             storePlain(context, PREF_KEY_2, existing2);
+        }
+        if (existingProvider != null) {
+            storePlain(context, PREF_PROVIDER_KEY, existingProvider);
         }
     }
 

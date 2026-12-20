@@ -17,7 +17,7 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Local voice-chat session memory for SkyPilot.
+ * Local voice-chat session memory for Stardive.
  *
  * Each pinned-mic session is saved as a small JSON file under
  * {@code context.getFilesDir()/skypilot_chats/}. At most 50 sessions are
@@ -233,7 +233,7 @@ public final class ChatStore {
             }
             String label;
             if (ROLE_REPLY.equals(role)) {
-                label = "SkyPilot";
+                label = "Stardive";
             } else if (ROLE_ACTION.equals(role)) {
                 label = "Action";
             } else {

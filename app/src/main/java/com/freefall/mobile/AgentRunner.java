@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Skydive-style bounded multi-step autonomous agent loop.
  *
- * SkyPilot v1.0.0: runs up to 30 plan/act steps with a self-checklist
+ * Stardive v1.1.0: runs up to 30 plan/act steps with a self-checklist
  * (update_plan), 1-line screen digests, Set-of-Mark tap_id, zoom_region,
  * open_deep_link, hand_to_user pause, tainted confirmation, and mid-task
  * "wo nahi" correction (rejectedTargets blacklist + back() recovery).
@@ -46,7 +46,8 @@ public final class AgentRunner {
             "notifications", "show_numbers", "hide_numbers", "type_text", "press_enter",
             "submit_search", "wait", "read_screen", "screenshot", "volume_up", "volume_down",
             "mute", "flashlight_on", "flashlight_off", "update_plan", "zoom_region",
-            "open_deep_link", "hand_to_user"));
+            "open_deep_link", "hand_to_user", "open_adfree_browser",
+            "extract_web_elements", "click_web_id", "type_web_id"));
 
     public interface ConfirmationCallback {
         void onResult(boolean confirmed);
@@ -463,7 +464,7 @@ public final class AgentRunner {
             }
         }
         if (resp.optBoolean("hand_to_user", false)) {
-            String handoff = resp.optString("message", "SkyPilot paused: please complete this step yourself.");
+            String handoff = resp.optString("message", "Stardive paused: please complete this step yourself.");
             String reason = resp.optString("reason", "").trim();
             if (!reason.isEmpty()) {
                 handoff = handoff + " (" + reason + ")";
@@ -494,6 +495,15 @@ public final class AgentRunner {
         }
         if (hint.isEmpty()) {
             hint = resp.optString("package", "").trim();
+        }
+        if (hint.isEmpty() && "extract_web_elements".equals(action)) {
+            JSONArray elements = resp.optJSONArray("elements");
+            if (elements != null) {
+                hint = elements.toString();
+                if (hint.length() > 1200) {
+                    hint = hint.substring(0, 1200);
+                }
+            }
         }
         if (hint.isEmpty()) {
             hint = targetOf(decision);
@@ -659,6 +669,41 @@ public final class AgentRunner {
             if (!text.isEmpty()) {
                 req.put("text", text);
             }
+        } else if ("open_adfree_browser".equals(action)) {
+            String url = params != null ? params.optString("url",
+                    params.optString("uri", "")).trim() : "";
+            if (url.isEmpty()) {
+                url = decision.optString("url", decision.optString("uri", target)).trim();
+            }
+            if (!url.isEmpty()) {
+                req.put("url", url);
+            }
+        } else if ("extract_web_elements".equals(action)) {
+            req.put("action", "extract_web_elements");
+        } else if ("click_web_id".equals(action) || "type_web_id".equals(action)) {
+            int id = params != null && params.has("id")
+                    ? params.optInt("id", -1) : decision.optInt("id", -1);
+            if (id <= 0 && params != null && params.has("number")) {
+                id = params.optInt("number", -1);
+            }
+            if (id <= 0) {
+                String rawId = target.replaceAll("[^0-9]", "");
+                try {
+                    id = Integer.parseInt(rawId);
+                } catch (Exception ignored) {
+                    id = -1;
+                }
+            }
+            req.put("id", id);
+            if ("type_web_id".equals(action)) {
+                String text = params != null ? params.optString("text", "").trim() : "";
+                if (text.isEmpty()) {
+                    text = decision.optString("text", "").trim();
+                }
+                if (!text.isEmpty()) {
+                    req.put("text", text);
+                }
+            }
         } else if ("wait".equals(action)) {
             int ms = params != null
                     ? params.optInt("ms", params.optInt("duration", 1000))
@@ -695,6 +740,21 @@ public final class AgentRunner {
             int y2 = params != null ? params.optInt("y2", decision.optInt("y2", 0))
                     : decision.optInt("y2", 0);
             return "zoom_region (" + x1 + "," + y1 + ")-(" + x2 + "," + y2 + ")";
+        }
+        if ("open_adfree_browser".equals(action)) {
+            JSONObject params = decision.optJSONObject("params");
+            String url = params != null ? params.optString("url",
+                    params.optString("uri", "")).trim() : "";
+            if (url.isEmpty()) {
+                url = decision.optString("url", decision.optString("uri", target)).trim();
+            }
+            return "open_adfree_browser " + SafetyGate.shortText(url);
+        }
+        if ("click_web_id".equals(action) || "type_web_id".equals(action)) {
+            JSONObject params = decision.optJSONObject("params");
+            int id = params != null ? params.optInt("id", params.optInt("number", -1))
+                    : decision.optInt("id", -1);
+            return action + " [" + id + "]";
         }
         if ("open_deep_link".equals(action)) {
             JSONObject params = decision.optJSONObject("params");

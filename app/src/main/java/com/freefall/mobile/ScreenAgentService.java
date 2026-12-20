@@ -31,6 +31,7 @@ import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -64,7 +65,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * SkyPilot-Mobile screen agent.
+ * Stardive screen agent.
  *
  * An AccessibilityService that exposes a small agent API on loopback HTTP
  * (127.0.0.1:8765) - no Wi-Fi, no ADB, no root, no Wireless Debugging:
@@ -75,7 +76,7 @@ import java.util.concurrent.TimeUnit;
  *   POST /command  -> {"action": "...", ...}
  *   POST /voice    -> {"text": "..."} instant command or queue for the brain
  *
- * v1.0.0 Actions: read_screen, screenshot, tap_text, tap_xy, tap_id, tap_number,
+ * v1.1.0 Actions: read_screen, screenshot, tap_text, tap_xy, tap_id, tap_number,
  * long_press, swipe, scroll_down, scroll_up, scroll_until_found, back, home,
  * recents, notifications, show_numbers, hide_numbers, type_text, press_enter,
  * submit_search, wait, open_app, volume_up, volume_down, mute, flashlight_on,
@@ -90,9 +91,9 @@ import java.util.concurrent.TimeUnit;
  * Banking/UPI/password screens automatically pause screenshots and hand off.
  */
 public class ScreenAgentService extends AccessibilityService {
-    private static final String TAG = "SkyPilotAgent";
+    private static final String TAG = "StardiveAgent";
     public static final int PORT = 8765;
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.1.0";
     public static final int MAX_PLAN_STEPS = 30;
     private static final int MAX_ELEMENTS = 120;
     private static final int MAX_SOM_MARKS = 60;
@@ -105,7 +106,8 @@ public class ScreenAgentService extends AccessibilityService {
             "hide_numbers", "type_text", "press_enter", "submit_search", "wait",
             "open_app", "volume_up", "volume_down", "mute", "flashlight_on",
             "flashlight_off", "update_plan", "zoom_region", "open_deep_link",
-            "hand_to_user"};
+            "hand_to_user", "open_adfree_browser", "extract_web_elements",
+            "click_web_id", "type_web_id"};
     private static final Set<String> ACTIONS =
             new HashSet<>(Arrays.asList(ACTION_LIST));
 
@@ -200,6 +202,37 @@ public class ScreenAgentService extends AccessibilityService {
         // Nothing held open between calls.
     }
 
+    // Hardware emergency kill switch: 3x Volume Down within 1500ms.
+    private static final long KILL_WINDOW_MS = 1500L;
+    private long lastVolumeDownMs = 0L;
+    private int volumeDownStreak = 0;
+
+    @Override
+    protected boolean onKeyEvent(KeyEvent event) {
+        if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN
+                && event.getAction() == KeyEvent.ACTION_DOWN) {
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastVolumeDownMs <= KILL_WINDOW_MS) {
+                volumeDownStreak++;
+            } else {
+                volumeDownStreak = 1;
+            }
+            lastVolumeDownMs = now;
+            if (volumeDownStreak >= 3) {
+                volumeDownStreak = 0;
+                lastVolumeDownMs = 0L;
+                lastVoiceText = "";
+                currentPlan = new JSONArray();
+                currentPlanProgress = 0;
+                NumberOverlay.hideNow();
+                PointerOverlay.hideNow();
+                OverlayService.emergencyStopAll();
+                return true;
+            }
+        }
+        return super.onKeyEvent(event);
+    }
+
     // ------------------------------------------------------------------ HTTP
 
     private synchronized void startServer() {
@@ -227,7 +260,7 @@ public class ScreenAgentService extends AccessibilityService {
             } finally {
                 serverRunning = false;
             }
-        }, "skypilot-agent-http");
+        }, "stardive-agent-http");
         serverThread.start();
     }
 
@@ -431,7 +464,7 @@ public class ScreenAgentService extends AccessibilityService {
 
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
-        o.put("service", "skypilot-agent");
+        o.put("service", "stardive-agent");
         o.put("version", VERSION);
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
@@ -455,7 +488,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject mcpInfoJson() throws JSONException {
         JSONObject o = ok("mcp");
         o.put("enabled", true);
-        o.put("server", "skypilot");
+        o.put("server", "stardive");
         o.put("version", VERSION);
         o.put("transport", "loopback-http");
         o.put("url", "http://127.0.0.1:" + PORT);
@@ -472,7 +505,8 @@ public class ScreenAgentService extends AccessibilityService {
                 "recents", "notifications", "show_numbers", "hide_numbers",
                 "type_text", "press_enter", "submit_search", "wait", "open_app",
                 "update_plan", "zoom_region", "open_deep_link", "hand_to_user",
-                "instant_cmd", "decide"}) {
+                "open_adfree_browser", "extract_web_elements", "click_web_id",
+                "type_web_id", "instant_cmd", "decide"}) {
             tools.put(t);
         }
         o.put("tools", tools);
@@ -577,13 +611,14 @@ public class ScreenAgentService extends AccessibilityService {
             return handToUserJson("protected banking/UPI/password screen");
         }
         if (mutating && ("tap_text".equals(action) || "tap_id".equals(action)
-                || "type_text".equals(action)) && SafetyGate.isSensitiveLabel(text)) {
+                || "type_text".equals(action) || "type_web_id".equals(action))
+                && SafetyGate.isSensitiveLabel(text)) {
             return handToUserJson("password/OTP/banking requires the user");
         }
 
         String risk = ("tap_number".equals(action) || "tap_id".equals(action))
                 ? SafetyGate.riskReason("tap_text", text)
-                : SafetyGate.riskReason(action, text);
+                : SafetyGate.riskReason("type_web_id".equals(action) ? "type_text" : action, text);
         if (risk == null && "tap_xy".equals(action) && req.has("x") && req.has("y")) {
             // A coordinate tap on a risky button ("Pay now", "Delete") must ask too.
             int px = req.optInt("x", -1);
@@ -840,6 +875,22 @@ public class ScreenAgentService extends AccessibilityService {
                         "password/OTP/banking or sensitive step requires the user"));
                 break;
             }
+            case "open_adfree_browser": {
+                out = doOpenAdFreeBrowser(req);
+                break;
+            }
+            case "extract_web_elements": {
+                out = doExtractWebElements();
+                break;
+            }
+            case "click_web_id": {
+                out = doClickWebId(req);
+                break;
+            }
+            case "type_web_id": {
+                out = doTypeWebId(req);
+                break;
+            }
             default:
                 return err("unknown action: " + action);
         }
@@ -866,7 +917,8 @@ public class ScreenAgentService extends AccessibilityService {
                 || "show_numbers".equals(action) || "wait".equals(action)
                 || "update_plan".equals(action) || "zoom_region".equals(action)
                 || "back".equals(action) || "home".equals(action)
-                || "recents".equals(action) || "notifications".equals(action);
+                || "recents".equals(action) || "notifications".equals(action)
+                || "extract_web_elements".equals(action);
     }
 
     private static boolean isMutatingAction(String action) {
@@ -903,7 +955,7 @@ public class ScreenAgentService extends AccessibilityService {
         o.put("paused", true);
         o.put("reason", reason == null || reason.trim().isEmpty()
                 ? "requires the user" : reason.trim());
-        o.put("message", "SkyPilot paused: please complete this sensitive step yourself.");
+        o.put("message", "Stardive paused: please complete this sensitive step yourself.");
         return o;
     }
 
@@ -967,6 +1019,92 @@ public class ScreenAgentService extends AccessibilityService {
         o.put("max_steps", MAX_PLAN_STEPS);
         o.put("current_step", progress);
         return o;
+    }
+
+    private JSONObject doOpenAdFreeBrowser(JSONObject req) throws JSONException {
+        String url = req.optString("url", req.optString("uri", req.optString("text", ""))).trim();
+        if (url.isEmpty()) {
+            return err("open_adfree_browser requires a url");
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            url = "https://" + url;
+        }
+        try {
+            AdFreeAiBrowserActivity.open(this, url);
+        } catch (Exception e) {
+            return err("could not open ad-free browser: " + e.getMessage());
+        }
+        JSONObject o = ok("open_adfree_browser");
+        o.put("url", url);
+        o.put("ad_blocker", true);
+        return o;
+    }
+
+    private JSONObject doExtractWebElements() throws JSONException {
+        String raw = AdFreeAiBrowserActivity.extractWebElementsSync();
+        return parseBrowserResult("extract_web_elements", raw);
+    }
+
+    private JSONObject doClickWebId(JSONObject req) throws JSONException {
+        int id = req.optInt("id", req.optInt("number", -1));
+        if (id <= 0) {
+            String raw = req.optString("text", req.optString("target", "")).replaceAll("[^0-9]", "");
+            try {
+                id = Integer.parseInt(raw);
+            } catch (Exception ignored) {
+                id = -1;
+            }
+        }
+        if (id <= 0) {
+            return err("click_web_id requires a positive id from extract_web_elements");
+        }
+        String raw = AdFreeAiBrowserActivity.clickWebIdSync(id);
+        JSONObject parsed = parseBrowserResult("click_web_id", raw);
+        parsed.put("id", id);
+        return parsed;
+    }
+
+    private JSONObject doTypeWebId(JSONObject req) throws JSONException {
+        int id = req.optInt("id", req.optInt("number", -1));
+        if (id <= 0) {
+            String raw = req.optString("target", "").replaceAll("[^0-9]", "");
+            try {
+                id = Integer.parseInt(raw);
+            } catch (Exception ignored) {
+                id = -1;
+            }
+        }
+        String text = req.optString("text", req.optString("value", ""));
+        if (id <= 0) {
+            return err("type_web_id requires a positive id from extract_web_elements");
+        }
+        if (text == null || text.isEmpty()) {
+            return err("type_web_id requires text");
+        }
+        String raw = AdFreeAiBrowserActivity.typeWebIdSync(id, text);
+        JSONObject parsed = parseBrowserResult("type_web_id", raw);
+        parsed.put("id", id);
+        return parsed;
+    }
+
+    private JSONObject parseBrowserResult(String action, String raw) throws JSONException {
+        if (raw == null || raw.trim().isEmpty()) {
+            return err("ad-free browser returned an empty response");
+        }
+        JSONObject parsed;
+        try {
+            parsed = new JSONObject(raw);
+        } catch (Exception e) {
+            JSONObject o = ok(action);
+            o.put("result", raw);
+            return o;
+        }
+        if (!parsed.optBoolean("ok", false)) {
+            return err(parsed.optString("error", "browser action failed"));
+        }
+        parsed.put("action", action);
+        return parsed;
     }
 
     private JSONObject doOpenDeepLink(JSONObject req) throws JSONException {
@@ -1874,7 +2012,7 @@ public class ScreenAgentService extends AccessibilityService {
                         (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                 if (clipboard != null) {
                     try {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("SkyPilot", insertion));
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Stardive", insertion));
                         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
                         done = node.performAction(AccessibilityNodeInfo.ACTION_PASTE);
                     } catch (Exception e) {
@@ -2745,7 +2883,7 @@ public class ScreenAgentService extends AccessibilityService {
 
     /**
      * Captures the current display through AccessibilityService.takeScreenshot
-     * on Android 11+ (API 30+) with no MediaProjection dialog and no root.
+     * on Android 11+ (API 30+) with no screen-capture dialog and no root.
      * Returns a resized JPEG (max 720px wide, quality 70) as base64, or "" on
      * older Android versions or when capture fails/times out so callers can
      * gracefully fall back to text-only screen reading.

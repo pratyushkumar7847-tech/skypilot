@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""SkyPilot v1.0.0: Zero-dependency Android Screen-Control MCP Server.
+"""Stardive v1.1.0: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
-SkyPilot Android app's own loopback agent on http://127.0.0.1:8765, so
+Stardive Android app's own loopback agent on http://127.0.0.1:8765, so
 no Wi-Fi, Wireless Debugging, ADB or root is required.
 
 Run as an MCP stdio server (for OpenCode, Antigravity, Claude Desktop, ...):
@@ -24,8 +24,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "1.0.0"
-SERVER_INFO = {"name": "skypilot", "version": VERSION}
+VERSION = "1.1.0"
+SERVER_INFO = {"name": "stardive", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
 ROOT = Path(__file__).resolve().parent
@@ -63,6 +63,7 @@ ACTIONS = (
     "wait", "open_app", "screenshot", "volume_up", "volume_down", "mute",
     "flashlight_on", "flashlight_off", "update_plan", "zoom_region",
     "open_deep_link", "hand_to_user",
+    "open_adfree_browser", "extract_web_elements", "click_web_id", "type_web_id",
 )
 MAX_PLAN_STEPS = 30
 MAX_AGENT_STEPS = 30
@@ -73,7 +74,7 @@ LOCAL_VOICE_ACTIONS = (
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
 _POLITE = re.compile(
-    r"^(?:please\s+|hey\s+(?:skypilot|freefall)[,\s]+|(?:skypilot|freefall)[,\s]+|can you\s+|could you\s+)+", re.I
+    r"^(?:please\s+|hey\s+(?:stardive|skypilot|freefall)[,\s]+|(?:stardive|skypilot|freefall)[,\s]+|can you\s+|could you\s+)+", re.I
 )
 _PLEASE_SUFFIX = re.compile(r"\s+please[.!]*$", re.I)
 _SCROLL_DOWN = re.compile(
@@ -308,7 +309,7 @@ def dictation_stop(text: str) -> bool:
 
 
 def clean_search_query(raw: str) -> str:
-    """Clean Search Query Extractor Rule (v1.0.0).
+    """Clean Search Query Extractor Rule (v1.1.0).
 
     Strips wrappers/fillers like "YouTube mein jaakar search karo",
     "dikhao", "kholo" so type_text types only clean search keywords.
@@ -362,7 +363,7 @@ def _is_deep_link_uri(uri: str) -> bool:
 
 
 def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
-    """SkyPilot-style instant command: local grammar, under a millisecond."""
+    """Stardive-style instant command: local grammar, under a millisecond."""
     if not raw:
         return None
     raw_phrase = re.sub(r"^please\s+", "", raw.strip(), flags=re.I).strip()
@@ -534,8 +535,8 @@ def http_json(base_url: str, method: str, path: str, body: Optional[Dict[str, An
             "ok": False,
             "offline": True,
             "error": (
-                f"Cannot reach SkyPilot at {base_url} ({reason}). "
-                "Enable the app's Accessibility service 'SkyPilot Screen Agent' and keep the app installed."
+                f"Cannot reach Stardive at {base_url} ({reason}). "
+                "Enable the app's Accessibility service 'Stardive Screen Agent' and keep the app installed."
             ),
         }
     try:
@@ -583,7 +584,7 @@ _DRY = {
 }
 
 TOOLS: List[Dict[str, Any]] = [
-    {"name": "phone_health", "description": "Check whether the local SkyPilot agent is reachable on 127.0.0.1:8765.",
+    {"name": "phone_health", "description": "Check whether the local Stardive agent is reachable on 127.0.0.1:8765.",
      "inputSchema": _schema()},
     {"name": "read_screen", "description": "Read visible screen elements (text, descriptions, buttons, tap centers, bounds).",
      "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
@@ -639,7 +640,15 @@ TOOLS: List[Dict[str, Any]] = [
      "inputSchema": _schema({"uri": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["uri"])},
     {"name": "hand_to_user", "description": "Pause the task and hand control to the user for password/OTP/banking steps.",
      "inputSchema": _schema({"reason": {"type": "string"}, "dry_run": _DRY["dry_run"]})},
-    {"name": "instant_cmd", "description": "SkyPilot instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen', 'open link https://...', 'save macro morning ...').",
+    {"name": "open_adfree_browser", "description": "Open a URL in Stardive's built-in ad-free AI browser (network + cosmetic blocking).",
+     "inputSchema": _schema({"url": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["url"])},
+    {"name": "extract_web_elements", "description": "Extract compact numbered interactive DOM elements from the ad-free browser.",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "click_web_id", "description": "Click element [id] returned by extract_web_elements in the ad-free browser.",
+     "inputSchema": _schema({"id": {"type": "integer"}, "dry_run": _DRY["dry_run"]}, ["id"])},
+    {"name": "type_web_id", "description": "Type text into element [id] returned by extract_web_elements in the ad-free browser.",
+     "inputSchema": _schema({"id": {"type": "integer"}, "text": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["id", "text"])},
+    {"name": "instant_cmd", "description": "Stardive instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen', 'open link https://...', 'save macro morning ...').",
      "inputSchema": _schema({"phrase": {"type": "string"}, "dry_run": _DRY["dry_run"], "confirm": _DRY["confirm"]}, ["phrase"])},
     {"name": "decide", "description": "Fast local planner: maps an instant phrase to one phone action, or reports that the request needs a model.",
      "inputSchema": _schema({"text": {"type": "string"}}, ["text"])},
@@ -704,6 +713,32 @@ def call_tool(base_url: str, name: str, args: Dict[str, Any], token: str = "") -
             return {"ok": False, "error": "zoom_region requires non-negative x1,y1,x2,y2"}
         return agent_command(base_url, "zoom_region", dry_run=dry, confirm=confirm,
                              params=region, token=token)
+    if name == "open_adfree_browser":
+        url = str(args.get("url", args.get("uri", ""))).strip()
+        if not url:
+            return {"ok": False, "error": "open_adfree_browser requires a url"}
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        return agent_command(base_url, "open_adfree_browser", dry_run=dry, confirm=confirm,
+                             params={"url": url}, token=token)
+    if name == "extract_web_elements":
+        return agent_command(base_url, "extract_web_elements", dry_run=dry, confirm=confirm,
+                             token=token)
+    if name in ("click_web_id", "type_web_id"):
+        try:
+            wid = int(args.get("id", 0))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"{name} requires an integer id"}
+        if wid <= 0:
+            return {"ok": False, "error": f"{name} requires a positive id"}
+        params = {"id": wid}
+        if name == "type_web_id":
+            text = str(args.get("text", ""))
+            if not text:
+                return {"ok": False, "error": "type_web_id requires text"}
+            params["text"] = text
+        return agent_command(base_url, name, dry_run=dry, confirm=confirm,
+                             params=params, token=token)
     if name == "open_deep_link":
         uri = str(args.get("uri", args.get("url", ""))).strip()
         if not _is_deep_link_uri(uri):
@@ -786,7 +821,7 @@ def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dic
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="SkyPilot v1.0.0 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="Stardive v1.1.0 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
     parser.add_argument("--token", default=None,
                         help="bearer token (default: SKY_PILOT_TOKEN from .env)")
@@ -794,7 +829,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--version", action="store_true", help="print version and exit")
     args = parser.parse_args(argv)
     if args.version:
-        print(f"skypilot {VERSION}")
+        print(f"stardive {VERSION}")
         return 0
     token = args.token if args.token is not None else read_token_from_env()
     if args.health:

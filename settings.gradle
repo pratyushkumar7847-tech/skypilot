@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SkyPilot"
+rootProject.name = "Stardive"
 include ':app'

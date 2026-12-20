@@ -26,7 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
- * Speaks SkyPilot replies aloud with zero third-party dependencies.
+ * Speaks Stardive replies aloud with zero third-party dependencies.
  *
  * Primary path: Gemini TTS (gemini-2.5-flash-preview-tts, voice "Aoede",
  * responseModalities ["AUDIO"]) through SecureVault Key 1 -> Key 2 failover.
@@ -35,7 +35,7 @@ import java.util.Locale;
  * back instantly to Android's built-in TextToSpeech (hi-IN / en-IN).
  */
 public final class VoiceSpeaker {
-    private static final String TAG = "SkyPilotVoice";
+    private static final String TAG = "StardiveVoice";
     private static final String MODEL = "gemini-2.5-flash-preview-tts";
     private static final String ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent";
@@ -110,7 +110,7 @@ public final class VoiceSpeaker {
                 if (isCurrent(token)) {
                     speakWithFallback(spoken, token, onDone);
                 }
-            }, "skypilot-tts");
+            }, "stardive-tts");
             worker.start();
         } catch (Exception e) {
             Log.w(TAG, "could not start TTS worker", e);
@@ -630,7 +630,7 @@ public final class VoiceSpeaker {
             notifyDone(token, onDone);
             return;
         }
-        final String utteranceId = "skypilot-" + token;
+        final String utteranceId = "stardive-" + token;
         synchronized (lock) {
             activeTtsToken = token;
             activeTtsDone = onDone;
@@ -667,12 +667,12 @@ public final class VoiceSpeaker {
     }
 
     private void handleTtsFinished(String utteranceId) {
-        if (utteranceId == null || !utteranceId.startsWith("skypilot-")) {
+        if (utteranceId == null || !utteranceId.startsWith("stardive-")) {
             return;
         }
         final int token;
         try {
-            token = Integer.parseInt(utteranceId.substring("skypilot-".length()));
+            token = Integer.parseInt(utteranceId.substring("stardive-".length()));
         } catch (NumberFormatException e) {
             return;
         }
