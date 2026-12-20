@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
       - name: Byte-compile bridge and MCP server
         run: python3 -m py_compile brain_bridge.py android_mcp.py
-      - name: Instant commands, Hinglish aliases, v1.1.0 rules, browser actions and safety gate smoke test
+      - name: Instant commands, Hinglish aliases, v1.2.0 rules, browser actions and safety gate smoke test
         run: |
           python3 - <<'PY'
           import android_mcp, brain_bridge
@@ -70,8 +70,20 @@ jobs:
               assert brain_bridge.risk_reason("tap_text", term) is not None, term
           for action in ("open_adfree_browser", "extract_web_elements", "click_web_id", "type_web_id"):
               assert action in android_mcp.ACTIONS, action
-          assert android_mcp.VERSION == "1.1.0"
-          assert brain_bridge.VERSION == "1.1.0"
+          for action in ("human_tap", "human_swipe", "scroll"):
+              assert action in android_mcp.ACTIONS, action
+          assert android_mcp.instant_parse("straight mode") == {
+              "action": "set_gesture_mode", "params": {"mode": "straight"}}
+          assert android_mcp.instant_parse("human curve mode") == {
+              "action": "set_gesture_mode", "params": {"mode": "human_curve"}}
+          assert android_mcp.instant_parse("orbit arc mode") == {
+              "action": "set_gesture_mode", "params": {"mode": "orbit_arc"}}
+          assert android_mcp.instant_parse("live mode on") == {
+              "action": "set_live_mode", "params": {"enabled": True}}
+          assert android_mcp.instant_parse("live voice off") == {
+              "action": "set_live_mode", "params": {"enabled": False}}
+          assert android_mcp.VERSION == "1.2.0"
+          assert brain_bridge.VERSION == "1.2.0"
           assert android_mcp.SERVER_INFO["name"] == "stardive"
           print("python smoke tests passed")
           PY
@@ -159,7 +171,7 @@ jobs:
             find app/build/outputs/apk -type f -name '*.apk' 2>/dev/null || true
             exit 1
           fi
-          NAME="stardive-v1.1.0-$KIND.apk"
+          NAME="stardive-v1.2.0-$KIND.apk"
           cp "$SRC" "$NAME"
           echo "path=$NAME" >> "$GITHUB_OUTPUT"
           echo "kind=$KIND" >> "$GITHUB_OUTPUT"
@@ -167,7 +179,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: stardive-v1.1.0-${{ steps.apk.outputs.kind }}-apk
+          name: stardive-v1.2.0-${{ steps.apk.outputs.kind }}-apk
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
 
@@ -175,10 +187,10 @@ jobs:
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: Stardive v1.1.0
+          tag_name: v1.2.0
+          name: Stardive v1.2.0
           body: |
-            Stardive v1.1.0 APK built by GitHub Actions.
+            Stardive v1.2.0 APK built by GitHub Actions.
 
             APK type: `${{ steps.apk.outputs.kind }}` (a signed release APK when Android keystore repository secrets are configured, otherwise a clean debug APK fallback).
 
@@ -189,7 +201,12 @@ jobs:
             - BYOK Provider Engine (pure Java HttpURLConnection): Gemini REST plus any OpenAI-compatible endpoint with presets for Gemini REST, OpenRouter, DeepSeek, OpenAI, Claude (OpenRouter) and Local Server (`http://127.0.0.1:8080/v1`); API keys encrypted with Android Keystore AES/GCM/NoPadding and never logged.
             - Ad-Free AI Browser (plain WebView, two-layer blocking): network interception of ad/tracker/video-ad requests plus CSS + MutationObserver cosmetic hiding, blocked-ads counter pill, and AI web control tools `open_adfree_browser(url)`, `extract_web_elements()`, `click_web_id(id)`, `type_web_id(id, text)`.
             - Retains all v1.0.0 features: Set-of-Mark AI Vision, Check-Then-Act, clean search query extractor, update_plan self-checklist, zoom_region, deep links, hand_to_user, SafetyGate, voice macros, Study Mode (`/sdcard/Download/Stardive_Notes.md`), widget, Quick Settings tile and Local `/mcp` endpoint.
-            - Python static guard tests cover removed MediaProjection/InkOverlay references, full-screen overlay touchability, ad-blocker URL matching and BYOK provider URL/config builders.
+            - v1.2.0 instant voice: Mode A no-popup Gemini Live audio-to-audio WebSocket (16kHz PCM mic, 24kHz PCM playback, RMS barge-in, silent Accessibility 540p JPEG frames max 1/1.2s on hash change, live function calling for tap_id, human_tap, human_swipe, type_text, scroll, open_adfree_browser) and Mode B fast streaming BYOK voice (Fast VAD ~400ms silence, SSE token streaming, First-Clause TTS on first 4-6 words or punctuation).
+            - v1.2.0 0ms pre-cached live screen vision: `LiveScreenCache` refreshes live Accessibility nodes on every window change and silently pre-captures the latest 540p JPEG (~30KB) in RAM via `takeScreenshot()` throttled >=1100ms and skipped when the UI hash is unchanged.
+            - v1.2.0 GUI grounding presets (GUI-Owl-1.5, UI-TARS-1.5, Open-AutoGLM/autoglm-phone) with normalized 0-1000 coordinate parser visual fallback, 400ms Check-Then-Act and 2x zoom_region retry.
+            - v1.2.0 human gesture engine: WindMouse physics + cubic Bezier + Path.arcTo orbit arcs with STRAIGHT (~90ms), HUMAN_CURVE (default, 55-115ms tap, +/-4dp Gaussian jitter clamped inside target safe box) and ORBIT_ARC modes, switchable in Section 5 and by voice.
+            - v1.2.0 Stardive Quick Settings tile toggles Stardive ON/OFF in one tap; exact 132dp x 32dp #000000 status-bar pill remains the only floating UI (zero floating orbs, zero MediaProjection, zero InkOverlay).
+            - Python static guard tests cover removed MediaProjection/InkOverlay/floating-orb references, WindMouse/safe-box jitter, First-Clause TTS splitter, 0-1000 coordinate parser, full-screen overlay touchability, ad-blocker URL matching and BYOK provider URL/config builders.
 
             Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions (and add the 2x1 Stardive widget if wanted) inside the app.
           files: ${{ steps.apk.outputs.path }}

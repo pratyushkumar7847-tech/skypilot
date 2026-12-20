@@ -1,4 +1,4 @@
-"""Static guard tests for Stardive v1.1.0 safety, rebrand, ad-blocker and BYOK.
+"""Static guard tests for Stardive v1.2.0 safety, rebrand, ad-blocker and BYOK.
 
 Zero-dependency Python tests that inspect the Java/XML sources directly so the
 guards run in CI even without an Android SDK or emulator.
@@ -318,17 +318,19 @@ class RebrandAndVersionTest(unittest.TestCase):
     def test_version_and_rebrand(self):
         strings = read(MAIN / "res" / "values" / "strings.xml")
         self.assertIn('<string name="app_name">Stardive</string>', strings)
-        self.assertIn('<string name="app_version">v1.1.0</string>', strings)
+        self.assertIn('<string name="app_version">v1.2.0</string>', strings)
         self.assertIn("Stardive Screen Agent", strings)
         self.assertNotIn("SkyPilot", strings)
         manifest = read(MAIN / "AndroidManifest.xml")
-        self.assertIn('android:versionCode="13"', manifest)
-        self.assertIn('android:versionName="1.1.0"', manifest)
+        self.assertIn('android:versionCode="14"', manifest)
+        self.assertIn('android:versionName="1.2.0"', manifest)
         self.assertIn(".AdFreeAiBrowserActivity", manifest)
+        self.assertIn(".StardiveTileService", manifest)
+        self.assertNotIn(".SkyPilotTileService", manifest)
         self.assertNotIn("MEDIA_PROJECTION", manifest)
         gradle = read(ROOT / "app" / "build.gradle")
-        self.assertIn("versionCode 13", gradle)
-        self.assertIn('versionName "1.1.0"', gradle)
+        self.assertIn("versionCode 14", gradle)
+        self.assertIn('versionName "1.2.0"', gradle)
         notes = read(JAVA / "StudyNotes.java")
         self.assertIn("/sdcard/Download/Stardive_Notes.md", notes)
         widget = read(MAIN / "res" / "layout" / "skypilot_widget.xml")
@@ -343,6 +345,16 @@ class RebrandAndVersionTest(unittest.TestCase):
             "Open Ad-Free Browser",
             "Save Provider Config",
             "Test Provider",
+            "v1.2.0: Instant Voice, 0ms Live Screen Vision & Human Gestures",
+            "GUI Grounding: GUI-Owl-1.5",
+            "GUI Grounding: UI-TARS-1.5",
+            "GUI Grounding: Open-AutoGLM (autoglm-phone)",
+            "Gesture: Straight (~90ms)",
+            "Gesture: Human Curve (default)",
+            "Gesture: Orbit Arc (circular / joystick)",
+            "Mode A: Gemini Live audio-to-audio voice (no popup, WebSocket)",
+            "Mode B: First-Clause streaming TTS (fast VAD ~400ms + SSE)",
+            "0ms pre-cached live screen vision (540p JPEG in RAM)",
         ):
             self.assertIn(label, main)
         self.assertLess(main.index('addSectionLabel(root, "5. API Keys & Continuous Mic")'),
@@ -352,13 +364,13 @@ class RebrandAndVersionTest(unittest.TestCase):
         for path in (ROOT / "app" / "src" / "main").rglob("*.xml"):
             ET.parse(path)
 
-    def test_workflow_release_is_stardive_v110(self):
+    def test_workflow_release_is_stardive_v120(self):
         workflow = read(ROOT / ".github" / "workflows" / "build_apk.yml")
         for token in (
-            "tag_name: v1.1.0",
-            "name: Stardive v1.1.0",
-            "stardive-v1.1.0-$KIND.apk",
-            "stardive-v1.1.0-${{ steps.apk.outputs.kind }}-apk",
+            "tag_name: v1.2.0",
+            "name: Stardive v1.2.0",
+            "stardive-v1.2.0-$KIND.apk",
+            "stardive-v1.2.0-${{ steps.apk.outputs.kind }}-apk",
         ):
             self.assertIn(token, workflow)
         self.assertNotIn("skypilot-v1.0.0", workflow)

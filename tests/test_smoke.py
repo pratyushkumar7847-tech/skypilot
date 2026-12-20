@@ -488,19 +488,87 @@ class InstantCommandSmokeTest(unittest.TestCase):
         out = brain_bridge.execute(phone, {"action": "open_adfree_browser", "params": {}})
         self.assertFalse(out["ok"])
 
-    def test_version_110(self):
-        self.assertEqual(android_mcp.VERSION, "1.1.0")
-        self.assertEqual(brain_bridge.VERSION, "1.1.0")
+    def test_version_120(self):
+        self.assertEqual(android_mcp.VERSION, "1.2.0")
+        self.assertEqual(brain_bridge.VERSION, "1.2.0")
         self.assertEqual(android_mcp.SERVER_INFO["name"], "stardive")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, ".github", "workflows", "build_apk.yml"),
                   encoding="utf-8") as fh:
             workflow = fh.read()
-        self.assertIn("tag_name: v1.1.0", workflow)
-        self.assertIn("stardive-v1.1.0-", workflow)
+        self.assertIn("tag_name: v1.2.0", workflow)
+        self.assertIn("stardive-v1.2.0-", workflow)
         self.assertIn("ANDROID_KEYSTORE_BASE64", workflow)
         self.assertIn("assembleRelease", workflow)
         self.assertIn("assembleDebug", workflow)
+
+    def test_v12_gesture_live_commands_and_actions(self):
+        cases = [
+            ("straight mode", "set_gesture_mode", {"mode": "straight"}),
+            ("gesture mode straight", "set_gesture_mode", {"mode": "straight"}),
+            ("human curve", "set_gesture_mode", {"mode": "human_curve"}),
+            ("human curve mode", "set_gesture_mode", {"mode": "human_curve"}),
+            ("use human gesture", "set_gesture_mode", {"mode": "human_curve"}),
+            ("orbit arc", "set_gesture_mode", {"mode": "orbit_arc"}),
+            ("orbit arc mode", "set_gesture_mode", {"mode": "orbit_arc"}),
+            ("joystick mode", "set_gesture_mode", {"mode": "orbit_arc"}),
+            ("live mode on", "set_live_mode", {"enabled": True}),
+            ("turn on live voice", "set_live_mode", {"enabled": True}),
+            ("live audio on", "set_live_mode", {"enabled": True}),
+            ("live mode off", "set_live_mode", {"enabled": False}),
+            ("live voice off", "set_live_mode", {"enabled": False}),
+            ("disable live mode", "set_live_mode", {"enabled": False}),
+        ]
+        for phrase, action, params in cases:
+            with self.subTest(phrase=phrase):
+                got = android_mcp.instant_parse(phrase)
+                self.assertIsNotNone(got, f"did not parse: {phrase!r}")
+                self.assertEqual(got, {"action": action, "params": params})
+
+        for action in ("human_tap", "human_swipe", "scroll"):
+            self.assertIn(action, android_mcp.ACTIONS)
+        for action in ("set_gesture_mode", "set_live_mode"):
+            self.assertIn(action, android_mcp.LOCAL_VOICE_ACTIONS)
+
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        for phrase in ("human curve", "orbit arc", "live mode on", "live mode off"):
+            out = brain_bridge.execute(phone, android_mcp.instant_parse(phrase))
+            self.assertTrue(out["ok"], phrase)
+            self.assertEqual(out["mode"], "local-voice", phrase)
+        self.assertEqual(phone.calls, [])
+
+        out = brain_bridge.execute(phone, {"action": "human_tap",
+                                           "params": {"x": 120, "y": 340,
+                                                      "mode": "human_curve"}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "human_tap")
+        self.assertEqual(phone.calls[-1]["x"], 120)
+        self.assertEqual(phone.calls[-1]["mode"], "human_curve")
+        out = brain_bridge.execute(phone, {"action": "human_swipe",
+                                           "params": {"x1": 10, "y1": 20,
+                                                      "x2": 30, "y2": 40,
+                                                      "duration_ms": 99999}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["duration_ms"], 2000)
+        out = brain_bridge.execute(phone, {"action": "scroll",
+                                           "params": {"direction": "up"}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["direction"], "up")
+        out = brain_bridge.execute(phone, {"action": "human_tap",
+                                           "params": {"x": -1, "y": 10}})
+        self.assertFalse(out["ok"])
+        out = brain_bridge.execute(phone, {"action": "human_swipe",
+                                           "params": {"x1": 0, "y1": 0,
+                                                      "x2": -5, "y2": 10}})
+        self.assertFalse(out["ok"])
 
 
 if __name__ == "__main__":

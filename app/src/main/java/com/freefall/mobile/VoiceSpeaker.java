@@ -24,6 +24,12 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Speaks Stardive replies aloud with zero third-party dependencies.
@@ -43,6 +49,7 @@ public final class VoiceSpeaker {
     private static final int SAMPLE_RATE = 24000;
     private static final int CONNECT_TIMEOUT_MS = 4000;
     private static final int READ_TIMEOUT_MS = 15000;
+    private static final String STREAM_POISON = "__STARDIVE_STREAM_END__";
 
     private final Context context;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -62,6 +69,9 @@ public final class VoiceSpeaker {
 
     private int activeTtsToken = -1;
     private Runnable activeTtsDone;
+    private final ConcurrentHashMap<String, CountDownLatch> fallbackLatches = new ConcurrentHashMap<>();
+    private volatile StreamingSession activeStream;
+    private int streamUtteranceSeq = 0;
 
     public VoiceSpeaker(Context context) {
         this.context = context.getApplicationContext();
@@ -118,6 +128,135 @@ public final class VoiceSpeaker {
         }
     }
 
+    /**
+     * v1.2.0 Mode B First-Clause streaming TTS session. Clauses are enqueued
+     * as soon as the first 4-6 words or punctuation (. ! ? ,) arrives while the
+     * rest of the response keeps streaming; each clause is fetched and played
+     * in order without cancelling the previous one.
+     */
+    public final class StreamingSession {
+        private final int token;
+        private final BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+        private final AtomicBoolean finished = new AtomicBoolean(false);
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private final Runnable onDone;
+        private Thread worker;
+
+        StreamingSession(int token, Runnable onDone) {
+            this.token = token;
+            this.onDone = onDone;
+        }
+
+        public void enqueueClause(String clause) {
+            if (cancelled.get() || finished.get() || clause == null) {
+                return;
+            }
+            String trimmed = clause.trim();
+            if (!trimmed.isEmpty()) {
+                queue.offer(trimmed);
+            }
+        }
+
+        public void finish() {
+            if (finished.compareAndSet(false, true)) {
+                queue.offer(STREAM_POISON);
+            }
+        }
+
+        public void cancel() {
+            cancelled.set(true);
+            queue.clear();
+            queue.offer(STREAM_POISON);
+            Thread t = worker;
+            if (t != null && t != Thread.currentThread()) {
+                t.interrupt();
+            }
+        }
+
+        boolean isCancelled() {
+            return cancelled.get();
+        }
+    }
+
+    public StreamingSession startStreaming(final Runnable onDone) {
+        if (released) {
+            if (onDone != null) {
+                mainHandler.post(onDone);
+            }
+            return null;
+        }
+        final int token = beginRequest();
+        speaking = true;
+        StreamingSession session = new StreamingSession(token, onDone);
+        activeStream = session;
+        Thread worker = new Thread(() -> runStreamingWorker(session, token),
+                "stardive-tts-stream");
+        worker.setDaemon(true);
+        session.worker = worker;
+        worker.start();
+        return session;
+    }
+
+    private void runStreamingWorker(StreamingSession session, int token) {
+        try {
+            while (isCurrent(token) && !session.isCancelled()) {
+                String clause;
+                try {
+                    clause = session.queue.take();
+                } catch (InterruptedException e) {
+                    if (!isCurrent(token) || session.isCancelled()) {
+                        break;
+                    }
+                    continue;
+                }
+                if (clause == null || STREAM_POISON.equals(clause)) {
+                    break;
+                }
+                String text = clause.trim();
+                if (text.isEmpty()) {
+                    continue;
+                }
+                byte[] pcm = null;
+                try {
+                    pcm = fetchGeminiPcm(text);
+                } catch (Exception e) {
+                    Log.w(TAG, "Gemini streaming TTS unavailable, using device TTS: "
+                            + safeMessage(e));
+                }
+                if (!isCurrent(token) || session.isCancelled()) {
+                    break;
+                }
+                if (pcm != null && pcm.length >= 2) {
+                    boolean completed = playPcm(pcm, token);
+                    if (!isCurrent(token) || session.isCancelled()) {
+                        break;
+                    }
+                    if (completed) {
+                        continue;
+                    }
+                }
+                if (!isCurrent(token) || session.isCancelled()) {
+                    break;
+                }
+                speakFallbackBlocking(text, token);
+            }
+        } finally {
+            if (isCurrent(token) && !session.isCancelled()) {
+                mainHandler.post(() -> {
+                    if (isCurrent(token)) {
+                        speaking = false;
+                        if (activeStream == session) {
+                            activeStream = null;
+                        }
+                        if (session.onDone != null) {
+                            session.onDone.run();
+                        }
+                    }
+                });
+            }
+        }
+    }
+
     /** True while an utterance is being fetched or spoken. */
     public boolean isSpeaking() {
         return speaking && !released;
@@ -126,17 +265,24 @@ public final class VoiceSpeaker {
     /** Cancels current speech and suppresses its completion callback. */
     public void stop() {
         AudioTrack oldTrack;
+        StreamingSession oldStream;
         synchronized (lock) {
             generation++;
             speaking = false;
             oldTrack = track;
             track = null;
+            oldStream = activeStream;
+            activeStream = null;
             activeTtsToken = -1;
             activeTtsDone = null;
             pendingFallbackText = null;
             pendingFallbackToken = -1;
             pendingFallbackDone = null;
         }
+        if (oldStream != null) {
+            oldStream.cancel();
+        }
+        releaseFallbackLatches();
         if (oldTrack != null) {
             releaseQuietly(oldTrack);
         }
@@ -170,17 +316,24 @@ public final class VoiceSpeaker {
 
     private int beginRequest() {
         AudioTrack oldTrack;
+        StreamingSession oldStream;
         int token;
         synchronized (lock) {
             token = ++generation;
             oldTrack = track;
             track = null;
+            oldStream = activeStream;
+            activeStream = null;
             activeTtsToken = -1;
             activeTtsDone = null;
             pendingFallbackText = null;
             pendingFallbackToken = -1;
             pendingFallbackDone = null;
         }
+        if (oldStream != null) {
+            oldStream.cancel();
+        }
+        releaseFallbackLatches();
         if (oldTrack != null) {
             releaseQuietly(oldTrack);
         }
@@ -199,6 +352,82 @@ public final class VoiceSpeaker {
         synchronized (lock) {
             return !released && token == generation;
         }
+    }
+
+    private void releaseFallbackLatches() {
+        for (CountDownLatch latch : fallbackLatches.values()) {
+            try {
+                latch.countDown();
+            } catch (Exception ignored) {
+            }
+        }
+        fallbackLatches.clear();
+    }
+
+    private boolean speakFallbackBlocking(final String text, final int token) {
+        if (!isCurrent(token)) {
+            return false;
+        }
+        final CountDownLatch initPosted = new CountDownLatch(1);
+        mainHandler.post(() -> {
+            if (isCurrent(token)) {
+                ensureTts();
+            }
+            initPosted.countDown();
+        });
+        try {
+            initPosted.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        long deadline = System.currentTimeMillis() + 4000L;
+        while (isCurrent(token) && !ttsReady && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(40L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        if (!isCurrent(token)) {
+            return false;
+        }
+        final String utteranceId = "stardive-stream-" + token + "-" + (++streamUtteranceSeq);
+        final CountDownLatch done = new CountDownLatch(1);
+        fallbackLatches.put(utteranceId, done);
+        mainHandler.post(() -> {
+            if (!isCurrent(token) || tts == null || !ttsReady) {
+                CountDownLatch latch = fallbackLatches.remove(utteranceId);
+                if (latch != null) {
+                    latch.countDown();
+                }
+                return;
+            }
+            try {
+                int result = tts.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId);
+                if (result != TextToSpeech.SUCCESS) {
+                    CountDownLatch latch = fallbackLatches.remove(utteranceId);
+                    if (latch != null) {
+                        latch.countDown();
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "device streaming TTS speak failed: " + safeMessage(e));
+                CountDownLatch latch = fallbackLatches.remove(utteranceId);
+                if (latch != null) {
+                    latch.countDown();
+                }
+            }
+        });
+        long waitMs = Math.max(4000L, Math.min(20000L, text.length() * 180L));
+        try {
+            done.await(waitMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        fallbackLatches.remove(utteranceId);
+        return isCurrent(token);
     }
 
     private void notifyDone(final int token, final Runnable onDone) {
@@ -667,7 +896,15 @@ public final class VoiceSpeaker {
     }
 
     private void handleTtsFinished(String utteranceId) {
-        if (utteranceId == null || !utteranceId.startsWith("stardive-")) {
+        if (utteranceId == null) {
+            return;
+        }
+        CountDownLatch streamLatch = fallbackLatches.remove(utteranceId);
+        if (streamLatch != null) {
+            streamLatch.countDown();
+            return;
+        }
+        if (!utteranceId.startsWith("stardive-")) {
             return;
         }
         final int token;

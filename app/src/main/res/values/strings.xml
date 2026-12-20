@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Stardive</string>
-    <string name="app_version">v1.1.0</string>
+    <string name="app_version">v1.2.0</string>
     <string name="accessibility_label">Stardive Screen Agent</string>
     <string name="accessibility_description">Lets Stardive read the visible screen and perform taps, scrolling and text entry on your behalf. Stardive asks before risky actions such as paying, sending, deleting or entering a password.</string>
     <string name="widget_description">Compact dark-glass 2x1 Stardive start/stop widget</string>

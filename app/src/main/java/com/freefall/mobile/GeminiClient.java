@@ -39,7 +39,8 @@ public final class GeminiClient {
     private static final int READ_TIMEOUT_MS = 30000;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
             "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "tap_id", "tap_number",
-            "long_press", "swipe", "scroll_down", "scroll_up", "scroll_until_found", "back",
+            "human_tap", "human_swipe", "long_press", "swipe", "scroll_down", "scroll_up",
+            "scroll", "scroll_until_found", "back",
             "home", "recents", "notifications", "show_numbers", "hide_numbers",
             "type_text", "press_enter", "submit_search", "wait", "open_app",
             "volume_up", "volume_down", "mute", "flashlight_on", "flashlight_off",
@@ -68,6 +69,9 @@ public final class GeminiClient {
             + "read them carefully and answer about them directly.\n"
             + "- tap_text: target = exact visible label or content description to tap.\n"
             + "- tap_xy: x and y = integer screen coordinates (use only when the user gives coordinates or no label exists).\n"
+            + "- human_tap: x and y = screen coordinates for a natural human-like tap (optional mode: straight, human_curve, orbit_arc).\n"
+            + "- human_swipe: x1, y1, x2, y2 = screen coordinates for a curved human-like swipe (optional mode).\n"
+            + "- scroll: direction = down or up (natural gesture scroll).\n"
             + "- tap_id: id = Set-of-Mark badge number shown as [1]/[2]/[3] on the annotated screenshot and in the element list; prefer tap_id over tap_xy when a badge is visible.\n"
             + "- open_app: target = installed app name to launch (for example Chrome or Settings).\n"
             + "- open_deep_link: uri = deep link or URL with a scheme such as https://, mailto:, tel:, spotify:.\n"
@@ -122,6 +126,9 @@ public final class GeminiClient {
             + "- open_app: target = installed app name to launch (e.g. YouTube, Chrome, Settings).\n"
             + "- tap_text: target = exact visible label or content description to tap. Prefer this over tap_xy.\n"
             + "- tap_xy: x and y = integer screen coordinates (only when no label exists or coordinates are given).\n"
+            + "- human_tap: x and y = screen coordinates for a natural human-like tap (optional mode: straight, human_curve, orbit_arc).\n"
+            + "- human_swipe: x1, y1, x2, y2 = screen coordinates for a curved human-like swipe (optional mode).\n"
+            + "- scroll: direction = down or up (natural gesture scroll).\n"
             + "- tap_id: id = Set-of-Mark badge [1]/[2]/[3] drawn on the annotated screenshot and listed in the element line. Prefer tap_id when badges are present.\n"
             + "- update_plan: set/update your self-checklist with steps (max 30 items) and current_step.\n"
             + "- zoom_region: x1, y1, x2, y2 = region to crop and zoom 2x when text is too small to read.\n"
@@ -274,6 +281,7 @@ public final class GeminiClient {
                         userText, screenshotBase64);
                 JSONObject decision = parseDecisionText(raw, cfg.apiKey);
                 annotateRisk(decision);
+                applyGuiGrounding(context, decision, cfg.isGuiGrounding());
                 return decision;
             } catch (ProviderEngine.ProviderException pe) {
                 if (pe.quota) {
@@ -291,6 +299,7 @@ public final class GeminiClient {
                 JSONObject decision = decideWithKey(key, cfg, transcript, screenContext,
                         screenshotBase64, memory);
                 annotateRisk(decision);
+                applyGuiGrounding(context, decision, cfg.isGuiGrounding());
                 return decision;
             } catch (Exception e) {
                 last = e;
@@ -317,6 +326,25 @@ public final class GeminiClient {
             if (risk != null) {
                 decision.put("risk_reason", risk);
             }
+        }
+    }
+
+    /**
+     * GUI-grounding presets (GUI-Owl-1.5, UI-TARS-1.5, Open-AutoGLM) return
+     * coordinates on a normalized 0-1000 grid. Convert them to screen pixels
+     * and mark visual_fallback so Check-Then-Act + 2x zoom_region retry runs.
+     */
+    private static void applyGuiGrounding(Context context, JSONObject decision,
+                                          boolean guiGroundingPreset) {
+        if (context == null || decision == null) {
+            return;
+        }
+        try {
+            android.util.DisplayMetrics dm = context.getResources().getDisplayMetrics();
+            int w = Math.max(1, dm.widthPixels);
+            int h = Math.max(1, dm.heightPixels);
+            GuiCoordinateParser.normalizeDecision(decision, w, h, guiGroundingPreset);
+        } catch (Exception ignored) {
         }
     }
 
@@ -386,6 +414,7 @@ public final class GeminiClient {
                         userText, screenshotBase64);
                 JSONObject decision = parseDecisionText(raw, cfg.apiKey);
                 annotateRisk(decision);
+                applyGuiGrounding(context, decision, cfg.isGuiGrounding());
                 return decision;
             } catch (ProviderEngine.ProviderException pe) {
                 if (pe.quota) {
@@ -403,6 +432,7 @@ public final class GeminiClient {
                 JSONObject decision = planStepWithKey(key, cfg, goal, history, screenContext,
                         screenshotBase64, memory, zoomAttached);
                 annotateRisk(decision);
+                applyGuiGrounding(context, decision, cfg.isGuiGrounding());
                 return decision;
             } catch (Exception e) {
                 last = e;
@@ -766,7 +796,8 @@ public final class GeminiClient {
                 return missingTargetReply(reply, rawCleaned);
             }
             clean.put("app", app);
-        } else if ("tap_xy".equals(action) || "long_press".equals(action)) {
+        } else if ("tap_xy".equals(action) || "long_press".equals(action)
+                || "human_tap".equals(action)) {
             int x = obj.has("x") ? obj.optInt("x", -1) : legacyParams.optInt("x", -1);
             int y = obj.has("y") ? obj.optInt("y", -1) : legacyParams.optInt("y", -1);
             if (x < 0 || y < 0) {
@@ -779,7 +810,13 @@ public final class GeminiClient {
                         : legacyParams.optInt("duration_ms", 700);
                 clean.put("duration_ms", Math.max(450, Math.min(2000, ms)));
             }
-        } else if ("swipe".equals(action)) {
+            if ("human_tap".equals(action)) {
+                String mode = obj.optString("mode", legacyParams.optString("mode", "")).trim();
+                if (!mode.isEmpty()) {
+                    clean.put("mode", mode);
+                }
+            }
+        } else if ("swipe".equals(action) || "human_swipe".equals(action)) {
             int x1 = obj.has("x1") ? obj.optInt("x1", -1) : legacyParams.optInt("x1", -1);
             int y1 = obj.has("y1") ? obj.optInt("y1", -1) : legacyParams.optInt("y1", -1);
             int x2 = obj.has("x2") ? obj.optInt("x2", -1) : legacyParams.optInt("x2", -1);
@@ -794,6 +831,22 @@ public final class GeminiClient {
             clean.put("x2", x2);
             clean.put("y2", y2);
             clean.put("duration_ms", Math.max(50, Math.min(2000, ms)));
+            if ("human_swipe".equals(action)) {
+                String mode = obj.optString("mode", legacyParams.optString("mode", "")).trim();
+                if (!mode.isEmpty()) {
+                    clean.put("mode", mode);
+                }
+            }
+        } else if ("scroll".equals(action)) {
+            String direction = obj.optString("direction",
+                    legacyParams.optString("direction", "")).trim().toLowerCase(Locale.ROOT);
+            if (direction.isEmpty()) {
+                direction = "down";
+            }
+            if (!"up".equals(direction)) {
+                direction = "down";
+            }
+            clean.put("direction", direction);
         } else if ("scroll_until_found".equals(action)) {
             String text = legacyParams.optString("text",
                     legacyParams.optString("query", "")).trim();
@@ -979,16 +1032,20 @@ public final class GeminiClient {
         if (!target.isEmpty()) {
             out.put("target", target);
         }
-        if ("tap_xy".equals(action) || "long_press".equals(action)) {
+        if ("tap_xy".equals(action) || "long_press".equals(action)
+                || "human_tap".equals(action)) {
             out.put("x", clean.optInt("x", 0));
             out.put("y", clean.optInt("y", 0));
         }
-        if ("swipe".equals(action)) {
+        if ("swipe".equals(action) || "human_swipe".equals(action)) {
             out.put("x1", clean.optInt("x1", 0));
             out.put("y1", clean.optInt("y1", 0));
             out.put("x2", clean.optInt("x2", 0));
             out.put("y2", clean.optInt("y2", 0));
             out.put("duration_ms", clean.optInt("duration_ms", 300));
+        }
+        if ("scroll".equals(action)) {
+            out.put("direction", clean.optString("direction", "down"));
         }
         if ("tap_number".equals(action)) {
             out.put("number", clean.optInt("number", 0));

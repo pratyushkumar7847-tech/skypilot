@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stardive v1.1.0: Zero-dependency Android Screen-Control MCP Server.
+"""Stardive v1.2.0: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
 Stardive Android app's own loopback agent on http://127.0.0.1:8765, so
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 SERVER_INFO = {"name": "stardive", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -57,7 +57,8 @@ def read_token_from_env(path: Optional[Path] = None) -> str:
 
 
 ACTIONS = (
-    "read_screen", "tap_text", "tap_xy", "tap_id", "tap_number", "long_press", "scroll_down",
+    "read_screen", "tap_text", "tap_xy", "tap_id", "tap_number", "human_tap", "human_swipe",
+    "long_press", "swipe", "scroll", "scroll_down",
     "scroll_up", "scroll_until_found", "back", "home", "recents", "notifications",
     "show_numbers", "hide_numbers", "type_text", "press_enter", "submit_search",
     "wait", "open_app", "screenshot", "volume_up", "volume_down", "mute",
@@ -70,6 +71,7 @@ MAX_AGENT_STEPS = 30
 LOCAL_VOICE_ACTIONS = (
     "start_dictation", "stop_dictation", "define_macro", "run_macro",
     "delete_macro", "study_note", "study_mode_on", "study_mode_off",
+    "set_gesture_mode", "set_live_mode",
 )
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
@@ -205,6 +207,42 @@ _DEEP_LINK = re.compile(
 _HAND_TO_USER = re.compile(
     r"^(?:hand\s*(?:it\s*)?(?:over|off)?\s*to\s*(?:the\s*)?user|mujhe\s+de\s+do|"
     r"main\s+(?:khud|kar\s+lunga|karunga)|user\s+ko\s+do|pause\s+karo)$",
+    re.I,
+)
+# v1.2.0 human gesture modes + Gemini Live voice mode toggles.
+_GESTURE_STRAIGHT = re.compile(
+    r"^(?:(?:set|use|switch(?:\s+to)?|change(?:\s+to)?|enable|turn\s+on)\s+)?"
+    r"(?:(?:gesture|swipe)\s+mode\s+)?(?:gesture\s+)?"
+    r"(?:straight|seedha|direct|line)"
+    r"(?:\s+(?:gesture\s+)?(?:mode|gesture|swipe))*"
+    r"(?:\s+(?:karo|kar\s+do|on|chalu\s+karo))?$",
+    re.I,
+)
+_GESTURE_HUMAN_CURVE = re.compile(
+    r"^(?:(?:set|use|switch(?:\s+to)?|change(?:\s+to)?|enable|turn\s+on)\s+)?"
+    r"(?:(?:gesture|swipe)\s+mode\s+)?(?:gesture\s+)?"
+    r"(?:human\s*curve|human\s+gesture|human|curve|natural|windmouse)"
+    r"(?:\s+(?:gesture\s+)?(?:mode|gesture|swipe))*"
+    r"(?:\s+(?:karo|kar\s+do|on|chalu\s+karo))?$",
+    re.I,
+)
+_GESTURE_ORBIT_ARC = re.compile(
+    r"^(?:(?:set|use|switch(?:\s+to)?|change(?:\s+to)?|enable|turn\s+on)\s+)?"
+    r"(?:(?:gesture|swipe)\s+mode\s+)?(?:gesture\s+)?"
+    r"(?:orbit\s*arc|orbit|arc|curved|joystick)"
+    r"(?:\s+(?:gesture\s+)?(?:mode|gesture|swipe))*"
+    r"(?:\s+(?:karo|kar\s+do|on|chalu\s+karo))?$",
+    re.I,
+)
+_LIVE_WORDS = r"(?:live|realtime|real\s+time|gemini\s+live)(?:\s+(?:voice|audio))?(?:\s+mode)?"
+_LIVE_VOICE_ON = re.compile(
+    r"^(?:(?:turn\s+on|start|enable)\s+(?:the\s+)?" + _LIVE_WORDS + r"(?:\s+karo)?|"
+    + _LIVE_WORDS + r"\s+(?:on|enable|chalu(?:\s+karo)?|start(?:\s+karo)?))$",
+    re.I,
+)
+_LIVE_VOICE_OFF = re.compile(
+    r"^(?:(?:turn\s+off|stop|disable)\s+(?:the\s+)?" + _LIVE_WORDS + r"(?:\s+karo)?|"
+    + _LIVE_WORDS + r"\s+(?:off|disable|band(?:\s+karo)?|stop(?:\s+karo)?))$",
     re.I,
 )
 _PLATFORM = (
@@ -413,6 +451,16 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
         note = strip_quotes(m.group(1).strip())
         if note:
             return {"action": "study_note", "params": {"text": note}}
+    if _GESTURE_STRAIGHT.match(lower):
+        return {"action": "set_gesture_mode", "params": {"mode": "straight"}}
+    if _GESTURE_HUMAN_CURVE.match(lower):
+        return {"action": "set_gesture_mode", "params": {"mode": "human_curve"}}
+    if _GESTURE_ORBIT_ARC.match(lower):
+        return {"action": "set_gesture_mode", "params": {"mode": "orbit_arc"}}
+    if _LIVE_VOICE_ON.match(lower):
+        return {"action": "set_live_mode", "params": {"enabled": True}}
+    if _LIVE_VOICE_OFF.match(lower):
+        return {"action": "set_live_mode", "params": {"enabled": False}}
     if _HAND_TO_USER.match(lower):
         return {"action": "hand_to_user", "params": {"reason": "user asked to take over"}}
     if _SCREENSHOT.match(lower):
@@ -648,6 +696,16 @@ TOOLS: List[Dict[str, Any]] = [
      "inputSchema": _schema({"id": {"type": "integer"}, "dry_run": _DRY["dry_run"]}, ["id"])},
     {"name": "type_web_id", "description": "Type text into element [id] returned by extract_web_elements in the ad-free browser.",
      "inputSchema": _schema({"id": {"type": "integer"}, "text": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["id", "text"])},
+    {"name": "human_tap", "description": "Tap pixel (x, y) with the Stardive human gesture engine (straight, human_curve or orbit_arc mode).",
+     "inputSchema": _schema({"x": {"type": "integer"}, "y": {"type": "integer"},
+                             "mode": {"type": "string", "enum": ["straight", "human_curve", "orbit_arc"]}, **_DRY}, ["x", "y"])},
+    {"name": "human_swipe", "description": "Swipe from (x1, y1) to (x2, y2) with human-like curve or orbit-arc physics.",
+     "inputSchema": _schema({"x1": {"type": "integer"}, "y1": {"type": "integer"},
+                             "x2": {"type": "integer"}, "y2": {"type": "integer"},
+                             "duration_ms": {"type": "integer", "default": 300},
+                             "mode": {"type": "string", "enum": ["straight", "human_curve", "orbit_arc"]}, **_DRY}, ["x1", "y1", "x2", "y2"])},
+    {"name": "scroll", "description": "Scroll the screen down or up using the human gesture engine.",
+     "inputSchema": _schema({"direction": {"type": "string", "enum": ["down", "up"], "default": "down"}, **_DRY})},
     {"name": "instant_cmd", "description": "Stardive instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen', 'open link https://...', 'save macro morning ...').",
      "inputSchema": _schema({"phrase": {"type": "string"}, "dry_run": _DRY["dry_run"], "confirm": _DRY["confirm"]}, ["phrase"])},
     {"name": "decide", "description": "Fast local planner: maps an instant phrase to one phone action, or reports that the request needs a model.",
@@ -755,6 +813,35 @@ def call_tool(base_url: str, name: str, args: Dict[str, Any], token: str = "") -
         app = str(args.get("app", args.get("text", "")))
         return agent_command(base_url, "open_app", dry_run=dry, confirm=confirm,
                              params={"app": app}, token=token)
+    if name == "human_tap":
+        x = int(args.get("x", -1))
+        y = int(args.get("y", -1))
+        if x < 0 or y < 0:
+            return {"ok": False, "error": "human_tap requires non-negative x,y"}
+        params = {"x": x, "y": y}
+        if args.get("mode"):
+            params["mode"] = str(args.get("mode"))
+        return agent_command(base_url, "human_tap", dry_run=dry, confirm=confirm,
+                             params=params, token=token)
+    if name == "human_swipe":
+        x1 = int(args.get("x1", -1))
+        y1 = int(args.get("y1", -1))
+        x2 = int(args.get("x2", -1))
+        y2 = int(args.get("y2", -1))
+        if min(x1, y1, x2, y2) < 0:
+            return {"ok": False, "error": "human_swipe requires non-negative x1,y1,x2,y2"}
+        params = {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                  "duration_ms": max(120, min(2000, int(args.get("duration_ms", 300))))}
+        if args.get("mode"):
+            params["mode"] = str(args.get("mode"))
+        return agent_command(base_url, "human_swipe", dry_run=dry, confirm=confirm,
+                             params=params, token=token)
+    if name == "scroll":
+        direction = str(args.get("direction", "down")).strip().lower()
+        if direction not in ("down", "up"):
+            direction = "down"
+        return agent_command(base_url, "scroll", dry_run=dry, confirm=confirm,
+                             params={"direction": direction}, token=token)
     if name == "instant_cmd":
         phrase = str(args.get("phrase", ""))
         parsed = instant_parse(phrase)
@@ -821,7 +908,7 @@ def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dic
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Stardive v1.1.0 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="Stardive v1.2.0 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
     parser.add_argument("--token", default=None,
                         help="bearer token (default: SKY_PILOT_TOKEN from .env)")

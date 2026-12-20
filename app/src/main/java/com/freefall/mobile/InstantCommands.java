@@ -163,6 +163,38 @@ public final class InstantCommands {
                     + "mujhe\\s+de\\s+do|main\\s+(?:khud|kar\\s+lunga|karunga)|"
                     + "user\\s+ko\\s+do|pause\\s+karo)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    // v1.2.0: human gesture engine modes + Gemini Live voice mode voice toggles.
+    private static final Pattern GESTURE_STRAIGHT = Pattern.compile(
+            "^(?:(?:set|use|switch(?:\\s+to)?|change(?:\\s+to)?|enable|turn\\s+on)\\s+)?"
+                    + "(?:(?:gesture|swipe)\\s+mode\\s+)?(?:gesture\\s+)?"
+                    + "(?:straight|seedha|direct|line)"
+                    + "(?:\\s+(?:gesture\\s+)?(?:mode|gesture|swipe))*"
+                    + "(?:\\s+(?:karo|kar\\s+do|on|chalu\\s+karo))?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern GESTURE_HUMAN_CURVE = Pattern.compile(
+            "^(?:(?:set|use|switch(?:\\s+to)?|change(?:\\s+to)?|enable|turn\\s+on)\\s+)?"
+                    + "(?:(?:gesture|swipe)\\s+mode\\s+)?(?:gesture\\s+)?"
+                    + "(?:human\\s*curve|human\\s+gesture|human|curve|natural|windmouse)"
+                    + "(?:\\s+(?:gesture\\s+)?(?:mode|gesture|swipe))*"
+                    + "(?:\\s+(?:karo|kar\\s+do|on|chalu\\s+karo))?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern GESTURE_ORBIT_ARC = Pattern.compile(
+            "^(?:(?:set|use|switch(?:\\s+to)?|change(?:\\s+to)?|enable|turn\\s+on)\\s+)?"
+                    + "(?:(?:gesture|swipe)\\s+mode\\s+)?(?:gesture\\s+)?"
+                    + "(?:orbit\\s*arc|orbit|arc|curved|joystick)"
+                    + "(?:\\s+(?:gesture\\s+)?(?:mode|gesture|swipe))*"
+                    + "(?:\\s+(?:karo|kar\\s+do|on|chalu\\s+karo))?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final String LIVE_WORDS =
+            "(?:live|realtime|real\\s+time|gemini\\s+live)(?:\\s+(?:voice|audio))?(?:\\s+mode)?";
+    private static final Pattern LIVE_VOICE_ON = Pattern.compile(
+            "^(?:(?:turn\\s+on|start|enable)\\s+(?:the\\s+)?" + LIVE_WORDS + "(?:\\s+karo)?|"
+                    + LIVE_WORDS + "\\s+(?:on|enable|chalu(?:\\s+karo)?|start(?:\\s+karo)?))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern LIVE_VOICE_OFF = Pattern.compile(
+            "^(?:(?:turn\\s+off|stop|disable)\\s+(?:the\\s+)?" + LIVE_WORDS + "(?:\\s+karo)?|"
+                    + LIVE_WORDS + "\\s+(?:off|disable|band(?:\\s+karo)?|stop(?:\\s+karo)?))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private InstantCommands() {
     }
@@ -222,6 +254,32 @@ public final class InstantCommands {
                     p.put("text", note);
                     return cmd("study_note", p);
                 }
+            }
+            // v1.2.0 human gesture modes + live voice mode toggles.
+            if (GESTURE_STRAIGHT.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("mode", HumanGestureEngine.MODE_STRAIGHT);
+                return cmd("set_gesture_mode", p);
+            }
+            if (GESTURE_HUMAN_CURVE.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("mode", HumanGestureEngine.MODE_HUMAN_CURVE);
+                return cmd("set_gesture_mode", p);
+            }
+            if (GESTURE_ORBIT_ARC.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("mode", HumanGestureEngine.MODE_ORBIT_ARC);
+                return cmd("set_gesture_mode", p);
+            }
+            if (LIVE_VOICE_ON.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("enabled", true);
+                return cmd("set_live_mode", p);
+            }
+            if (LIVE_VOICE_OFF.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("enabled", false);
+                return cmd("set_live_mode", p);
             }
             // Deep links / URLs (before open_app so URLs are not treated as apps).
             Matcher deepLink = DEEP_LINK.matcher(rawPhrase);

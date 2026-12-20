@@ -116,6 +116,7 @@ public class OverlayService extends Service {
     private boolean micMutedByPill = false;
     private VoiceSpeaker voiceSpeaker;
     private AgentRunner activeAgentRunner;
+    private LiveAudioSocketClient liveAudioClient;
     private int screenWidth;
     private int screenHeight;
 
@@ -138,6 +139,11 @@ public class OverlayService extends Service {
         @Override
         public void run() {
             if (!micPinnedOn) {
+                return;
+            }
+            if (isLiveAudioActive()) {
+                lastRecognizerEventMs = SystemClock.elapsedRealtime();
+                mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
                 return;
             }
             boolean busy = speaking || isVoiceSpeaking() || actionRunning
@@ -222,6 +228,7 @@ public class OverlayService extends Service {
     @Override
     public void onDestroy() {
         abortActiveAgent();
+        stopLiveAudioMode();
         PointerOverlay.hideNow();
         confirmPending = false;
         pendingConfirmAction = null;
@@ -341,7 +348,7 @@ public class OverlayService extends Service {
     private void requestTileRefresh() {
         try {
             TileService.requestListeningState(this,
-                    new ComponentName(this, SkyPilotTileService.class));
+                    new ComponentName(this, StardiveTileService.class));
         } catch (Throwable ignored) {
         }
     }
@@ -427,6 +434,7 @@ public class OverlayService extends Service {
         if (micMutedByPill) {
             listening = false;
             speaking = false;
+            stopLiveAudioMode();
             if (pill != null) {
                 pill.setWaveActive(false);
             }
@@ -444,7 +452,11 @@ public class OverlayService extends Service {
         } else {
             toast("Microphone unmuted");
             if (isPinnedOrSessionActive() && !speaking && !actionRunning) {
-                startListening(false);
+                if (Prefs.isLiveVoiceMode(this)) {
+                    startLiveAudioMode();
+                } else {
+                    startListening(false);
+                }
             }
         }
     }
@@ -461,6 +473,7 @@ public class OverlayService extends Service {
 
     private void emergencyStopAllOverlays() {
         abortActiveAgent();
+        stopLiveAudioMode();
         micPinnedOn = false;
         sessionActive = false;
         continuousListening = false;
@@ -512,14 +525,6 @@ public class OverlayService extends Service {
         }
         onDeviceFailedForSession = false;
         hardErrorBackoffIndex = 0;
-        if (speechRecognizer != null) {
-            destroySpeechRecognizer();
-        }
-        setupSpeech();
-        if (speechRecognizer == null) {
-            toast("No on-device speech recognizer is available on this device");
-            return;
-        }
         micPinnedOn = true;
         sessionActive = true;
         continuousListening = true;
@@ -534,6 +539,21 @@ public class OverlayService extends Service {
         lastRecognizerEventMs = SystemClock.elapsedRealtime();
         refreshBeepSilence();
         startWatchdog();
+        if (Prefs.isLiveVoiceMode(this)) {
+            startLiveAudioMode();
+            return;
+        }
+        if (speechRecognizer != null) {
+            destroySpeechRecognizer();
+        }
+        setupSpeech();
+        if (speechRecognizer == null) {
+            toast("No on-device speech recognizer is available on this device");
+            micPinnedOn = false;
+            sessionActive = false;
+            continuousListening = false;
+            return;
+        }
         startListening(true);
     }
 
@@ -544,6 +564,7 @@ public class OverlayService extends Service {
      */
     private void stopListeningSession() {
         abortActiveAgent();
+        stopLiveAudioMode();
         boolean wasContinuous = continuousListening;
         boolean wasDictation = dictationMode;
         micPinnedOn = false;
@@ -589,6 +610,9 @@ public class OverlayService extends Service {
 
     private void startListening(boolean announce) {
         if (!isPinnedOrSessionActive()) {
+            return;
+        }
+        if (isLiveAudioActive()) {
             return;
         }
         if (listening || speaking || actionRunning) {
@@ -641,9 +665,13 @@ public class OverlayService extends Service {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN");
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
+            long silenceMs = Prefs.isStreamingTtsEnabled(this)
+                    ? FastVadStreamingVoice.VAD_SILENCE_MS : 8000L;
+            long minSpeechMs = Prefs.isStreamingTtsEnabled(this)
+                    ? FastVadStreamingVoice.VAD_MIN_SPEECH_MS : 1500L;
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, silenceMs);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, minSpeechMs);
             intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
             earlyLaunchPending = "";
             speechRecognizer.startListening(intent);
@@ -1204,11 +1232,18 @@ public class OverlayService extends Service {
     }
 
     private void startAgent(final String goal) {
-        if (!GeminiClient.hasAnyKey(this)) {
-            // No saved vault key: keep the existing Termux bridge queue path.
+        if (!GeminiClient.hasAnyKey(this) && !ProviderEngine.isConfigured(this)) {
+            // No saved vault/provider key: keep the existing Termux bridge queue path.
             sendVoice(goal);
             return;
         }
+        if (startStreamingByokReply(goal)) {
+            return;
+        }
+        startAgentRunner(goal);
+    }
+
+    private void startAgentRunner(final String goal) {
         abortActiveAgent();
         cancelIdleTuck();
         mainHandler.removeCallbacks(restartListeningRunnable);
@@ -1364,6 +1399,37 @@ public class OverlayService extends Service {
                 continueAfterTurn(RESTART_BACKOFF_MS);
                 return true;
             }
+            if ("set_gesture_mode".equals(action)) {
+                String mode = HumanGestureEngine.normalizeMode(params.optString("mode", ""));
+                Prefs.setGestureMode(this, mode);
+                toast("Gesture mode: " + mode);
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("set_live_mode".equals(action)) {
+                boolean on = params.optBoolean("enabled", true);
+                Prefs.setLiveVoiceMode(this, on);
+                if (on && isPinnedOrSessionActive() && !isLiveAudioActive()) {
+                    if (speechRecognizer != null) {
+                        try {
+                            speechRecognizer.cancel();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    listening = false;
+                    startLiveAudioMode();
+                } else if (!on && isLiveAudioActive()) {
+                    stopLiveAudioMode();
+                    if (isPinnedOrSessionActive()) {
+                        startListening(false);
+                    }
+                }
+                toast(on ? "Live voice mode ON" : "Live voice mode OFF");
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
         } catch (Exception e) {
             toast("Action failed: " + e.getMessage());
             continueAfterTurn(RESTART_BACKOFF_MS);
@@ -1509,7 +1575,8 @@ public class OverlayService extends Service {
                     || (resp.optBoolean("queued", false) && !resp.optBoolean("bridge_online", false))
                     || (!resp.optBoolean("ok", false) && !resp.optBoolean("instant", false)
                         && !resp.optBoolean("needs_confirmation", false));
-            if (bridgeUnavailable && GeminiClient.hasAnyKey(OverlayService.this)) {
+            if (bridgeUnavailable && (GeminiClient.hasAnyKey(OverlayService.this)
+                    || ProviderEngine.isConfigured(OverlayService.this))) {
                 try {
                     direct = GeminiClient.decide(OverlayService.this, text);
                 } catch (Exception e) {
@@ -1983,7 +2050,383 @@ public class OverlayService extends Service {
             finishSpeaking.run();
         };
         mainHandler.postDelayed(speechSafetyRunnable, SPEECH_SAFETY_TIMEOUT_MS);
-        voiceSpeaker.speak(reply, finishSpeaking);
+        if (Prefs.isStreamingTtsEnabled(this)) {
+            VoiceSpeaker.StreamingSession session = voiceSpeaker.startStreaming(finishSpeaking);
+            if (session == null) {
+                finishSpeaking.run();
+                return;
+            }
+            java.util.List<String> clauses = FastVadStreamingVoice.splitClauses(reply);
+            if (clauses.isEmpty()) {
+                session.enqueueClause(reply);
+            } else {
+                for (String clause : clauses) {
+                    session.enqueueClause(clause);
+                }
+            }
+            session.finish();
+        } else {
+            voiceSpeaker.speak(reply, finishSpeaking);
+        }
+    }
+
+    // ------------------------------------------------ v1.2.0 live audio (Mode A)
+
+    private boolean isLiveAudioActive() {
+        LiveAudioSocketClient client = liveAudioClient;
+        return client != null && client.isRunning();
+    }
+
+    private void stopLiveAudioMode() {
+        LiveAudioSocketClient old = liveAudioClient;
+        liveAudioClient = null;
+        if (old != null) {
+            try {
+                old.stop();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void startLiveAudioMode() {
+        if (isLiveAudioActive()) {
+            return;
+        }
+        String key1 = SecureVault.getKey(this, SecureVault.KEY_1);
+        String key2 = SecureVault.getKey(this, SecureVault.KEY_2);
+        String key = key1 != null && !key1.isEmpty() ? key1
+                : (key2 == null ? "" : key2);
+        if (key.isEmpty()) {
+            toast("Gemini key needed for Live voice - add in Section 5");
+            micPinnedOn = false;
+            sessionActive = false;
+            continuousListening = false;
+            setPillState(StatusBarIslandOverlay.State.ERROR);
+            return;
+        }
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        listening = false;
+        setPillState(StatusBarIslandOverlay.State.LISTENING);
+        if (pill != null) {
+            pill.setWaveActive(true);
+        }
+        final LiveAudioSocketClient[] clientRef = new LiveAudioSocketClient[1];
+        final LiveAudioSocketClient client = new LiveAudioSocketClient(this, key,
+                new LiveAudioSocketClient.ToolHandler() {
+                    @Override
+                    public void onToolCall(final String name, final JSONObject args,
+                                           final LiveAudioSocketClient.ToolResultCallback callback) {
+                        executeLiveTool(name, args, callback);
+                    }
+                }, new LiveAudioSocketClient.StateListener() {
+                    @Override
+                    public void onState(final String state) {
+                        mainHandler.post(() -> {
+                            if (liveAudioClient != clientRef[0] || !isPinnedOrSessionActive()) {
+                                return;
+                            }
+                            if ("speaking".equals(state)) {
+                                setPillState(StatusBarIslandOverlay.State.DONE);
+                                if (pill != null) {
+                                    pill.setWaveActive(true);
+                                }
+                            } else if ("listening".equals(state) || "connecting".equals(state)) {
+                                setPillState(StatusBarIslandOverlay.State.LISTENING);
+                                if (pill != null) {
+                                    pill.setWaveActive(true);
+                                }
+                            } else if ("closed".equals(state) && pill != null) {
+                                pill.setWaveActive(false);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onError(final String error) {
+                        mainHandler.post(() -> {
+                            if (liveAudioClient != clientRef[0]) {
+                                return;
+                            }
+                            toast("Live voice: " + error);
+                            stopLiveAudioMode();
+                            if (isPinnedOrSessionActive()) {
+                                setPillState(StatusBarIslandOverlay.State.LISTENING);
+                                if (pill != null) {
+                                    pill.setWaveActive(false);
+                                }
+                                mainHandler.postDelayed(() -> {
+                                    if (isPinnedOrSessionActive() && !isLiveAudioActive()) {
+                                        startListening(false);
+                                    }
+                                }, 300L);
+                            }
+                        });
+                    }
+                });
+        clientRef[0] = client;
+        liveAudioClient = client;
+        client.start();
+    }
+
+    private void executeLiveTool(final String name, final JSONObject args,
+                                 final LiveAudioSocketClient.ToolResultCallback callback) {
+        new Thread(() -> {
+            JSONObject result = new JSONObject();
+            JSONObject resp = null;
+            try {
+                JSONObject req = new JSONObject();
+                if ("scroll".equals(name)) {
+                    req.put("action", "scroll");
+                    req.put("direction", args.optString("direction", "down"));
+                } else if ("tap_id".equals(name)) {
+                    req.put("action", "tap_id");
+                    req.put("id", args.optInt("id", -1));
+                } else if ("human_tap".equals(name)) {
+                    req.put("action", "human_tap");
+                    req.put("x", args.optInt("x", -1));
+                    req.put("y", args.optInt("y", -1));
+                    if (args.has("mode")) {
+                        req.put("mode", args.optString("mode", ""));
+                    }
+                } else if ("human_swipe".equals(name)) {
+                    req.put("action", "human_swipe");
+                    req.put("x1", args.optInt("x1", -1));
+                    req.put("y1", args.optInt("y1", -1));
+                    req.put("x2", args.optInt("x2", -1));
+                    req.put("y2", args.optInt("y2", -1));
+                    if (args.has("duration_ms")) {
+                        req.put("duration_ms", args.optInt("duration_ms", 300));
+                    }
+                    if (args.has("mode")) {
+                        req.put("mode", args.optString("mode", ""));
+                    }
+                } else if ("type_text".equals(name)) {
+                    req.put("action", "type_text");
+                    req.put("text", args.optString("text", ""));
+                } else if ("open_adfree_browser".equals(name)) {
+                    req.put("action", "open_adfree_browser");
+                    req.put("url", args.optString("url", ""));
+                } else {
+                    result.put("ok", false);
+                    result.put("error", "unknown tool: " + name);
+                    callback.onResult(result);
+                    return;
+                }
+                req.put("dry_run", Prefs.isDryRun(OverlayService.this));
+                req.put("confirm", false);
+                resp = AgentClient.post(OverlayService.this, "/command", req);
+                if (resp == null) {
+                    result.put("ok", false);
+                    result.put("error", "Screen Agent not reachable");
+                } else {
+                    result.put("ok", resp.optBoolean("ok", false));
+                    result.put("action", resp.optString("action", req.optString("action", name)));
+                    if (resp.has("error")) {
+                        result.put("error", resp.optString("error", ""));
+                    }
+                    if (resp.optBoolean("needs_confirmation", false)) {
+                        result.put("needs_confirmation", true);
+                    }
+                    if (resp.has("matched")) {
+                        result.put("matched", resp.optString("matched", ""));
+                    }
+                    if (resp.has("gesture_mode")) {
+                        result.put("gesture_mode", resp.optString("gesture_mode", ""));
+                    }
+                }
+            } catch (Exception e) {
+                try {
+                    result.put("ok", false);
+                    result.put("error", e.getMessage() == null ? "tool failed" : e.getMessage());
+                } catch (Exception ignored) {
+                }
+            }
+            final JSONObject finalResp = resp;
+            if (finalResp != null && finalResp.optBoolean("ok", false)) {
+                mainHandler.post(() -> {
+                    if (isPinnedOrSessionActive()) {
+                        logExecutedAction(finalResp);
+                    }
+                });
+            }
+            callback.onResult(result);
+        }, "stardive-live-tool").start();
+    }
+
+    // ------------------------------------------- v1.2.0 streaming BYOK (Mode B)
+
+    private static boolean looksLikeConversationalQuestion(String text) {
+        if (text == null) {
+            return false;
+        }
+        String lower = text.trim().toLowerCase(Locale.ROOT);
+        if (lower.isEmpty()) {
+            return false;
+        }
+        if (lower.endsWith("?")) {
+            return true;
+        }
+        String[] prefixes = {
+                "what ", "what's ", "who ", "why ", "how ", "when ", "where ",
+                "which ", "tell me", "explain", "define ", "translate ",
+                "batao", "bata do", "kya ", "kaise ", "kaun ", "kitna ",
+                "kab ", "kahan ", "kyun ", "samjhao", "samjha do", "joke"
+        };
+        for (String prefix : prefixes) {
+            if (lower.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean startStreamingByokReply(final String goal) {
+        if (voiceSpeaker == null || !Prefs.isStreamingTtsEnabled(this)
+                || !looksLikeConversationalQuestion(goal)) {
+            return false;
+        }
+        final ProviderEngine.Config cfg = ProviderEngine.load(this);
+        if (cfg.isGemini() || cfg.isGuiGrounding() || !ProviderEngine.isConfigured(this)) {
+            return false;
+        }
+        abortActiveAgent();
+        cancelIdleTuck();
+        mainHandler.removeCallbacks(restartListeningRunnable);
+        listening = false;
+        speaking = true;
+        actionRunning = true;
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        setPillState(StatusBarIslandOverlay.State.THINKING);
+        final int sequence = ++speechSequence;
+        final boolean voiceReplies = Prefs.isVoiceRepliesEnabled(this);
+        final VoiceSpeaker.StreamingSession[] sessionRef = new VoiceSpeaker.StreamingSession[1];
+        final boolean[] finished = {false};
+        final Runnable finishStreaming = () -> mainHandler.post(() -> {
+            if (finished[0] || sequence != speechSequence) {
+                return;
+            }
+            finished[0] = true;
+            actionRunning = false;
+            speaking = false;
+            if (pill != null) {
+                pill.setWaveActive(false);
+            }
+            refreshBeepSilence();
+            if (isPinnedOrSessionActive()) {
+                if (micPinnedOn) {
+                    sessionActive = true;
+                    continuousListening = true;
+                }
+                if (pill != null) {
+                    setPillState(StatusBarIslandOverlay.State.LISTENING);
+                }
+                continueAfterTurn(450L);
+            } else {
+                setPillState(StatusBarIslandOverlay.State.IDLE);
+            }
+        });
+        if (voiceReplies) {
+            sessionRef[0] = voiceSpeaker.startStreaming(finishStreaming);
+        }
+        String cachedImage = "";
+        try {
+            if (GeminiClient.needsVisualContext(goal)) {
+                cachedImage = ScreenAgentService.takeScreenshot();
+                if (cachedImage == null) {
+                    cachedImage = "";
+                }
+            }
+        } catch (Exception ignored) {
+            cachedImage = "";
+        }
+        final String imageBase64 = cachedImage;
+        final FastVadStreamingVoice.StreamingTtsBuffer ttsBuffer =
+                new FastVadStreamingVoice.StreamingTtsBuffer();
+        final StringBuilder full = new StringBuilder();
+        final boolean[] firstClauseSpoken = {false};
+        new Thread(() -> {
+            String streamError = null;
+            try {
+                String systemPrompt = "You are Stardive, a helpful Android voice assistant. "
+                        + "Reply briefly and naturally in Hindi/Hinglish/English in one or two "
+                        + "short sentences. Never output JSON, markdown, or code fences.";
+                String userText = "User request: " + goal;
+                ProviderEngine.streamOpenAi(cfg, cfg.apiKey, systemPrompt, userText,
+                        imageBase64, delta -> {
+                            synchronized (full) {
+                                full.append(delta);
+                            }
+                            synchronized (ttsBuffer) {
+                                java.util.List<String> ready = ttsBuffer.append(delta);
+                                if (sessionRef[0] != null) {
+                                    for (String clause : ready) {
+                                        sessionRef[0].enqueueClause(clause);
+                                        firstClauseSpoken[0] = true;
+                                    }
+                                }
+                            }
+                            if (firstClauseSpoken[0]) {
+                                mainHandler.post(() -> {
+                                    if (sequence == speechSequence && !finished[0]) {
+                                        setPillState(StatusBarIslandOverlay.State.DONE);
+                                        if (pill != null) {
+                                            pill.setWaveActive(true);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+            } catch (Exception e) {
+                streamError = e.getMessage() == null ? "stream failed" : e.getMessage();
+            }
+            final String error = streamError;
+            final String reply;
+            synchronized (full) {
+                reply = full.toString().trim();
+            }
+            mainHandler.post(() -> {
+                if (sequence != speechSequence) {
+                    return;
+                }
+                if (reply.isEmpty()) {
+                    if (sessionRef[0] != null) {
+                        voiceSpeaker.stop();
+                    }
+                    actionRunning = false;
+                    speaking = false;
+                    if (pill != null) {
+                        pill.setWaveActive(false);
+                    }
+                    if (error != null) {
+                        toast("Provider: " + error);
+                    }
+                    startAgentRunner(goal);
+                    return;
+                }
+                ChatStore.logReply(OverlayService.this, reply);
+                if (sessionRef[0] != null) {
+                    synchronized (ttsBuffer) {
+                        for (String clause : ttsBuffer.flush()) {
+                            sessionRef[0].enqueueClause(clause);
+                        }
+                    }
+                    sessionRef[0].finish();
+                } else {
+                    finishStreaming.run();
+                }
+            });
+        }, "stardive-byok-stream").start();
+        return true;
     }
 
     private void updatePillLayout() {

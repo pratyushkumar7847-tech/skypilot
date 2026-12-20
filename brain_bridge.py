@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stardive v1.1.0 Termux brain bridge.
+"""Stardive v1.2.0 Termux brain bridge.
 
 Turns a spoken or typed request into a phone action using:
 
@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -341,6 +341,32 @@ def clean_params(action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         if not android_mcp._is_deep_link_uri(uri):
             raise ValueError("open_deep_link requires an allowed uri with a scheme")
         return {"uri": uri}
+    if action == "human_tap":
+        x = params.get("x")
+        y = params.get("y")
+        if isinstance(x, bool) or isinstance(y, bool):
+            raise ValueError("human_tap coordinates must be integers")
+        out = {"x": int(x), "y": int(y)}
+        mode = str(params.get("mode", "")).strip().lower()
+        if mode in ("straight", "human_curve", "orbit_arc"):
+            out["mode"] = mode
+        return out
+    if action == "human_swipe":
+        out = {}
+        for key in ("x1", "y1", "x2", "y2"):
+            val = params.get(key)
+            if isinstance(val, bool) or val is None:
+                raise ValueError(f"human_swipe {key} must be an integer")
+            out[key] = int(val)
+        duration = int(params.get("duration_ms", 300))
+        out["duration_ms"] = max(120, min(2000, duration))
+        mode = str(params.get("mode", "")).strip().lower()
+        if mode in ("straight", "human_curve", "orbit_arc"):
+            out["mode"] = mode
+        return out
+    if action == "scroll":
+        direction = str(params.get("direction", "down")).strip().lower()
+        return {"direction": direction if direction in ("down", "up") else "down"}
     if action == "hand_to_user":
         return {"reason": str(params.get("reason", "") or
                              "password/OTP/banking or sensitive step requires the user")}
@@ -416,6 +442,10 @@ def execute(
         return {"ok": False, "error": "tap_xy coordinates must be non-negative"}
     if action == "long_press" and (params["x"] < 0 or params["y"] < 0):
         return {"ok": False, "error": "long_press coordinates must be non-negative"}
+    if action == "human_tap" and (params["x"] < 0 or params["y"] < 0):
+        return {"ok": False, "error": "human_tap coordinates must be non-negative"}
+    if action == "human_swipe" and any(params[k] < 0 for k in ("x1", "y1", "x2", "y2")):
+        return {"ok": False, "error": "human_swipe coordinates must be non-negative"}
 
     text = str(params.get("text", ""))
     risk_action = "type_text" if action == "type_web_id" else action

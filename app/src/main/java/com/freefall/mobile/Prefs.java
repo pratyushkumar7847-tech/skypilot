@@ -13,6 +13,10 @@ public final class Prefs {
     private static final String KEY_STUDY_MODE = "study_mode";
     private static final String KEY_LOCAL_MCP_ENABLED = "local_mcp_enabled";
     private static final String KEY_PRO_VOICE_TYPING = "pro_voice_typing";
+    private static final String KEY_GESTURE_MODE = "gesture_mode";
+    private static final String KEY_LIVE_VOICE_MODE = "live_voice_mode";
+    private static final String KEY_STREAMING_TTS = "streaming_tts";
+    private static final String KEY_LIVE_VISION_CACHE = "live_vision_cache";
 
     private Prefs() {
     }
@@ -104,6 +108,59 @@ public final class Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_PRO_VOICE_TYPING, enabled)
+                .apply();
+    }
+
+    /** Human gesture engine mode: straight, human_curve (default) or orbit_arc. */
+    public static String getGestureMode(Context context) {
+        SharedPreferences sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        return HumanGestureEngine.normalizeMode(
+                sp.getString(KEY_GESTURE_MODE, HumanGestureEngine.DEFAULT_MODE));
+    }
+
+    public static void setGestureMode(Context context, String mode) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_GESTURE_MODE, HumanGestureEngine.normalizeMode(mode))
+                .apply();
+    }
+
+    /** Mode A: Gemini Live audio-to-audio WebSocket. Default OFF (Mode B fast streaming). */
+    public static boolean isLiveVoiceMode(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LIVE_VOICE_MODE, false);
+    }
+
+    public static void setLiveVoiceMode(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_LIVE_VOICE_MODE, enabled)
+                .apply();
+    }
+
+    /** First-Clause streaming TTS for Mode B. Default ON. */
+    public static boolean isStreamingTtsEnabled(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_STREAMING_TTS, true);
+    }
+
+    public static void setStreamingTtsEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_STREAMING_TTS, enabled)
+                .apply();
+    }
+
+    /** 0ms pre-cached live screen vision (540p JPEG in RAM). Default ON. */
+    public static boolean isLiveVisionCacheEnabled(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LIVE_VISION_CACHE, true);
+    }
+
+    public static void setLiveVisionCacheEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_LIVE_VISION_CACHE, enabled)
                 .apply();
     }
 }

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="13"
-    android:versionName="1.1.0">
+    android:versionCode="14"
+    android:versionName="1.2.0">
 
     <!-- Floating status pill + on-device speech recognition -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -67,7 +67,7 @@
         </receiver>
 
         <service
-            android:name=".SkyPilotTileService"
+            android:name=".StardiveTileService"
             android:exported="true"
             android:icon="@drawable/ic_stat"
             android:label="@string/app_name"

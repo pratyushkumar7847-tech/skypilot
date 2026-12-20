@@ -33,7 +33,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Stardive v1.1.0 setup screen.
+ * Stardive v1.2.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the status-bar pill overlay.
@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v1.1.0 \u2022 Set-of-Mark AI agent + Stardive status-bar pill\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v1.2.0 \u2022 Instant voice + 0ms live screen vision + human gestures\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -407,6 +407,84 @@ public class MainActivity extends Activity {
         v11Hint.setTextColor(0xFF64748B);
         v11Hint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(v11Hint);
+
+        // ---- v1.2.0 controls appended cleanly to Section 5 ----
+        TextView v12Label = new TextView(this);
+        v12Label.setText("v1.2.0: Instant Voice, 0ms Live Screen Vision & Human Gestures");
+        v12Label.setTextSize(14);
+        v12Label.setTextColor(0xFF0F172A);
+        v12Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        v12Label.setPadding(0, dp(8), 0, dp(6));
+        root.addView(v12Label);
+
+        final TextView gestureStatus = new TextView(this);
+        gestureStatus.setTextSize(13);
+        gestureStatus.setTextColor(0xFF334155);
+        gestureStatus.setPadding(dp(2), 0, dp(2), dp(6));
+        gestureStatus.setText("Gesture mode: " + Prefs.getGestureMode(this));
+        root.addView(gestureStatus);
+
+        addButton(root, "Gesture: Straight (~90ms)", v -> {
+            Prefs.setGestureMode(this, HumanGestureEngine.MODE_STRAIGHT);
+            gestureStatus.setText("Gesture mode: " + Prefs.getGestureMode(this));
+            toast("Gesture mode: straight");
+        });
+        addButton(root, "Gesture: Human Curve (default)", v -> {
+            Prefs.setGestureMode(this, HumanGestureEngine.MODE_HUMAN_CURVE);
+            gestureStatus.setText("Gesture mode: " + Prefs.getGestureMode(this));
+            toast("Gesture mode: human curve");
+        });
+        addButton(root, "Gesture: Orbit Arc (circular / joystick)", v -> {
+            Prefs.setGestureMode(this, HumanGestureEngine.MODE_ORBIT_ARC);
+            gestureStatus.setText("Gesture mode: " + Prefs.getGestureMode(this));
+            toast("Gesture mode: orbit arc");
+        });
+
+        addButton(root, "GUI Grounding: GUI-Owl-1.5",
+                v -> selectProviderPreset(ProviderEngine.PRESET_GUI_OWL));
+        addButton(root, "GUI Grounding: UI-TARS-1.5",
+                v -> selectProviderPreset(ProviderEngine.PRESET_UI_TARS));
+        addButton(root, "GUI Grounding: Open-AutoGLM (autoglm-phone)",
+                v -> selectProviderPreset(ProviderEngine.PRESET_AUTOGLM));
+
+        CheckBox liveVoiceMode = new CheckBox(this);
+        liveVoiceMode.setText("Mode A: Gemini Live audio-to-audio voice (no popup, WebSocket)");
+        liveVoiceMode.setTextSize(14);
+        liveVoiceMode.setChecked(Prefs.isLiveVoiceMode(this));
+        liveVoiceMode.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            Prefs.setLiveVoiceMode(MainActivity.this, isChecked);
+            toast(isChecked ? "Live voice mode ON - tap pill to talk"
+                    : "Live voice mode OFF - using fast BYOK voice");
+        });
+        root.addView(liveVoiceMode);
+
+        CheckBox streamingTts = new CheckBox(this);
+        streamingTts.setText("Mode B: First-Clause streaming TTS (fast VAD ~400ms + SSE)");
+        streamingTts.setTextSize(14);
+        streamingTts.setChecked(Prefs.isStreamingTtsEnabled(this));
+        streamingTts.setOnCheckedChangeListener((buttonView, isChecked) ->
+                Prefs.setStreamingTtsEnabled(MainActivity.this, isChecked));
+        root.addView(streamingTts);
+
+        CheckBox liveVisionCache = new CheckBox(this);
+        liveVisionCache.setText("0ms pre-cached live screen vision (540p JPEG in RAM)");
+        liveVisionCache.setTextSize(14);
+        liveVisionCache.setChecked(Prefs.isLiveVisionCacheEnabled(this));
+        liveVisionCache.setOnCheckedChangeListener((buttonView, isChecked) ->
+                Prefs.setLiveVisionCacheEnabled(MainActivity.this, isChecked));
+        root.addView(liveVisionCache);
+
+        TextView v12Hint = new TextView(this);
+        v12Hint.setText("Voice toggles: \"straight mode\", \"human curve\", \"orbit arc\", "
+                + "\"live mode on/off\". Mode A streams raw 16kHz mic audio + silent 540p "
+                + "Accessibility frames over Gemini Live BidiGenerateContent with instant barge-in. "
+                + "Mode B streams BYOK SSE tokens and starts First-Clause TTS on the first 4-6 words "
+                + "or punctuation (. ! ? ,). GUI-grounding presets map 0-1000 coordinates to pixels "
+                + "with 400ms Check-Then-Act and 2x zoom_region retry. Quick Settings tile: Stardive.");
+        v12Hint.setTextSize(13);
+        v12Hint.setTextColor(0xFF64748B);
+        v12Hint.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(v12Hint);
 
         return scroll;
     }

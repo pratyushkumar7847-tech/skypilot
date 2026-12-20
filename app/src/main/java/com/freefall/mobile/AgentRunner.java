@@ -41,7 +41,8 @@ public final class AgentRunner {
     private static final long TAP_VERIFY_MS = 400L;
 
     private static final Set<String> EXECUTABLE = new HashSet<>(Arrays.asList(
-            "tap_text", "tap_xy", "tap_id", "tap_number", "long_press", "swipe", "open_app",
+            "tap_text", "tap_xy", "tap_id", "tap_number", "human_tap", "human_swipe",
+            "long_press", "swipe", "scroll", "open_app",
             "scroll_down", "scroll_up", "scroll_until_found", "back", "home", "recents",
             "notifications", "show_numbers", "hide_numbers", "type_text", "press_enter",
             "submit_search", "wait", "read_screen", "screenshot", "volume_up", "volume_down",
@@ -72,6 +73,7 @@ public final class AgentRunner {
         final String summary;
         final String contextHint;
         final String handoffMessage;
+        JSONObject response;
 
         ExecResult(boolean ok, boolean cancelled, String summary, String contextHint) {
             this(ok, cancelled, summary, contextHint, "");
@@ -175,6 +177,7 @@ public final class AgentRunner {
         JSONArray stepHistory = new JSONArray();
         String lastReply = "";
         String visualContext = "";
+        int zoomRetries = 0;
         for (int step = 1; step <= MAX_STEPS; step++) {
             if (aborted.get()) {
                 notifyAborted();
@@ -342,6 +345,38 @@ public final class AgentRunner {
                     notifyAborted();
                     return;
                 }
+                // v1.2.0 visual fallback: after a 400ms Check-Then-Act tap
+                // no-effect, retry with up to 2x zoom_region crops.
+                if (result.ok && result.response != null
+                        && GuiCoordinateParser.shouldRetryWithZoom(result.response)
+                        && zoomRetries < GuiCoordinateParser.ZOOM_RETRY_LIMIT) {
+                    int tx = result.response.optInt("x", actionDecision.optInt("x", -1));
+                    int ty = result.response.optInt("y", actionDecision.optInt("y", -1));
+                    if (tx >= 0 && ty >= 0) {
+                        zoomRetries++;
+                        android.util.DisplayMetrics dm =
+                                context.getResources().getDisplayMetrics();
+                        int[] region = GuiCoordinateParser.zoomRegionForPoint(tx, ty,
+                                Math.max(1, dm.widthPixels), Math.max(1, dm.heightPixels));
+                        try {
+                            JSONObject zoomDecision = new JSONObject();
+                            zoomDecision.put("action", "zoom_region");
+                            JSONObject zp = new JSONObject();
+                            zp.put("x1", region[0]);
+                            zp.put("y1", region[1]);
+                            zp.put("x2", region[2]);
+                            zp.put("y2", region[3]);
+                            zoomDecision.put("params", zp);
+                            ExecResult zoomResult = executeAction("zoom_region", zoomDecision, step);
+                            appendHistory(stepHistory, "Visual fallback zoom_region retry "
+                                    + zoomRetries + "/" + GuiCoordinateParser.ZOOM_RETRY_LIMIT
+                                    + ": " + zoomResult.summary);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                } else if (result.ok) {
+                    zoomRetries = 0;
+                }
                 if (beforeSignature != null) {
                     String afterSignature = ScreenAgentService.screenSignature();
                     if (!beforeSignature.isEmpty()
@@ -373,6 +408,7 @@ public final class AgentRunner {
     private static boolean isTapLike(String action) {
         return "tap_text".equals(action) || "tap_xy".equals(action)
                 || "tap_id".equals(action) || "tap_number".equals(action)
+                || "human_tap".equals(action)
                 || "long_press".equals(action);
     }
 
@@ -508,7 +544,9 @@ public final class AgentRunner {
         if (hint.isEmpty()) {
             hint = targetOf(decision);
         }
-        return new ExecResult(ok, false, summary, hint);
+        ExecResult execResult = new ExecResult(ok, false, summary, hint);
+        execResult.response = resp;
+        return execResult;
     }
 
     private static String detailSuffix(JSONObject resp) {
@@ -558,7 +596,8 @@ public final class AgentRunner {
             if (!app.isEmpty()) {
                 req.put("app", app);
             }
-        } else if ("tap_xy".equals(action) || "long_press".equals(action)) {
+        } else if ("tap_xy".equals(action) || "long_press".equals(action)
+                || "human_tap".equals(action)) {
             int x = params != null && params.has("x")
                     ? params.optInt("x", -1) : decision.optInt("x", -1);
             int y = params != null && params.has("y")
@@ -570,6 +609,21 @@ public final class AgentRunner {
                         ? params.optInt("duration_ms", 700) : decision.optInt("duration_ms", 700);
                 req.put("duration_ms", Math.max(450, Math.min(2000, ms)));
             }
+            if ("human_tap".equals(action)) {
+                String mode = params != null ? params.optString("mode", "") : "";
+                if (mode.isEmpty()) {
+                    mode = decision.optString("mode", "");
+                }
+                if (!mode.isEmpty()) {
+                    req.put("mode", mode);
+                }
+            }
+        } else if ("scroll".equals(action)) {
+            String direction = params != null ? params.optString("direction", "") : "";
+            if (direction.isEmpty()) {
+                direction = decision.optString("direction", "down");
+            }
+            req.put("direction", "up".equalsIgnoreCase(direction) ? "up" : "down");
         } else if ("tap_number".equals(action)) {
             int number = params != null && params.has("number")
                     ? params.optInt("number", -1) : decision.optInt("number", -1);
@@ -644,7 +698,7 @@ public final class AgentRunner {
             if (!reason.isEmpty()) {
                 req.put("reason", reason);
             }
-        } else if ("swipe".equals(action)) {
+        } else if ("swipe".equals(action) || "human_swipe".equals(action)) {
             int x1 = params != null && params.has("x1")
                     ? params.optInt("x1", -1) : decision.optInt("x1", -1);
             int y1 = params != null && params.has("y1")
@@ -661,6 +715,15 @@ public final class AgentRunner {
                     ? params.optInt("duration_ms", 300)
                     : decision.optInt("duration_ms", 300);
             req.put("duration_ms", Math.max(50, Math.min(2000, ms)));
+            if ("human_swipe".equals(action)) {
+                String mode = params != null ? params.optString("mode", "") : "";
+                if (mode.isEmpty()) {
+                    mode = decision.optString("mode", "");
+                }
+                if (!mode.isEmpty()) {
+                    req.put("mode", mode);
+                }
+            }
         } else if ("scroll_until_found".equals(action)) {
             String text = params == null ? "" : params.optString("text", "").trim();
             if (text.isEmpty()) {
@@ -709,6 +772,21 @@ public final class AgentRunner {
                     ? params.optInt("ms", params.optInt("duration", 1000))
                     : decision.optInt("ms", decision.optInt("duration", 1000));
             req.put("ms", Math.max(500, Math.min(4000, ms)));
+        }
+        boolean normalized = decision.optBoolean("normalized_1000", false)
+                || (params != null && params.optBoolean("normalized_1000", false));
+        boolean visualFallback = decision.optBoolean("visual_fallback", false)
+                || (params != null && params.optBoolean("visual_fallback", false));
+        boolean coordsPixels = decision.optBoolean("coords_pixels", false)
+                || (params != null && params.optBoolean("coords_pixels", false));
+        if (normalized) {
+            req.put("normalized_1000", true);
+        }
+        if (visualFallback) {
+            req.put("visual_fallback", true);
+        }
+        if (coordsPixels) {
+            req.put("coords_pixels", true);
         }
         return req;
     }
@@ -778,10 +856,15 @@ public final class AgentRunner {
                     : decision.optInt("ms", decision.optInt("duration", 1000));
             return "wait " + Math.max(500, Math.min(4000, ms)) + "ms";
         }
+        if ("scroll".equals(action)) {
+            return "scroll " + ("up".equalsIgnoreCase(decision.optString("direction",
+                    decision.optString("target", "down"))) ? "up" : "down");
+        }
         if (!target.isEmpty()) {
             return action + " " + SafetyGate.shortText(target);
         }
-        if ("tap_xy".equals(action) || "long_press".equals(action)) {
+        if ("tap_xy".equals(action) || "long_press".equals(action)
+                || "human_tap".equals(action)) {
             int x = decision.optInt("x", -1);
             int y = decision.optInt("y", -1);
             JSONObject params = decision.optJSONObject("params");
@@ -795,7 +878,7 @@ public final class AgentRunner {
             }
             return action + " (" + x + "," + y + ")";
         }
-        if ("swipe".equals(action)) {
+        if ("swipe".equals(action) || "human_swipe".equals(action)) {
             JSONObject params = decision.optJSONObject("params");
             int x1 = params != null ? params.optInt("x1", decision.optInt("x1", 0))
                     : decision.optInt("x1", 0);
@@ -805,7 +888,7 @@ public final class AgentRunner {
                     : decision.optInt("x2", 0);
             int y2 = params != null ? params.optInt("y2", decision.optInt("y2", 0))
                     : decision.optInt("y2", 0);
-            return "swipe (" + x1 + "," + y1 + ")->(" + x2 + "," + y2 + ")";
+            return action + " (" + x1 + "," + y1 + ")->(" + x2 + "," + y2 + ")";
         }
         return action;
     }

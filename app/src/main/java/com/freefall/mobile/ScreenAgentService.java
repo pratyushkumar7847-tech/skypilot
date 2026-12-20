@@ -57,6 +57,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -93,7 +94,7 @@ import java.util.concurrent.TimeUnit;
 public class ScreenAgentService extends AccessibilityService {
     private static final String TAG = "StardiveAgent";
     public static final int PORT = 8765;
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.2.0";
     public static final int MAX_PLAN_STEPS = 30;
     private static final int MAX_ELEMENTS = 120;
     private static final int MAX_SOM_MARKS = 60;
@@ -101,7 +102,8 @@ public class ScreenAgentService extends AccessibilityService {
     private static final int MAX_BODY_BYTES = 65536;
     private static final String[] ACTION_LIST = new String[]{
             "read_screen", "screenshot", "tap_text", "tap_xy", "tap_id", "tap_number",
-            "long_press", "swipe", "scroll_down", "scroll_up", "scroll_until_found",
+            "human_tap", "human_swipe", "long_press", "swipe", "scroll", "scroll_down",
+            "scroll_up", "scroll_until_found",
             "back", "home", "recents", "notifications", "show_numbers",
             "hide_numbers", "type_text", "press_enter", "submit_search", "wait",
             "open_app", "volume_up", "volume_down", "mute", "flashlight_on",
@@ -152,12 +154,20 @@ public class ScreenAgentService extends AccessibilityService {
             SecureVault.getOrCreateLocalToken(this);
         } catch (Exception ignored) {
         }
+        try {
+            LiveScreenCache.attach(this);
+        } catch (Throwable ignored) {
+        }
         startServer();
         Log.i(TAG, "accessibility service connected");
     }
 
     @Override
     public boolean onUnbind(android.content.Intent intent) {
+        try {
+            LiveScreenCache.detach();
+        } catch (Throwable ignored) {
+        }
         stopServer();
         if (instance == this) {
             instance = null;
@@ -168,6 +178,10 @@ public class ScreenAgentService extends AccessibilityService {
     @Override
     public void onDestroy() {
         NumberOverlay.hideNow();
+        try {
+            LiveScreenCache.detach();
+        } catch (Throwable ignored) {
+        }
         stopServer();
         workers.shutdownNow();
         if (instance == this) {
@@ -192,6 +206,10 @@ public class ScreenAgentService extends AccessibilityService {
                 if (pkg != null && pkg.length() > 0) {
                     lastForegroundPackage = pkg.toString();
                 }
+            }
+            if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    || event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+                LiveScreenCache.onAccessibilityEvent(this, event);
             }
         } catch (Exception ignored) {
         }
@@ -472,6 +490,10 @@ public class ScreenAgentService extends AccessibilityService {
         o.put("local_mcp", Prefs.isLocalMcpEnabled(this));
         o.put("som_count", somMarks.length());
         o.put("plan_steps", currentPlan.length());
+        o.put("gesture_mode", Prefs.getGestureMode(this));
+        o.put("live_voice_mode", Prefs.isLiveVoiceMode(this));
+        o.put("live_screen_cache", LiveScreenCache.isAttached());
+        o.put("live_screen_hash", LiveScreenCache.getScreenHash());
         return o;
     }
 
@@ -500,8 +522,9 @@ public class ScreenAgentService extends AccessibilityService {
         o.put("actions", actions);
         JSONArray tools = new JSONArray();
         for (String t : new String[]{"phone_health", "read_screen", "screenshot",
-                "tap_text", "tap_xy", "tap_id", "tap_number", "long_press", "swipe",
-                "scroll_down", "scroll_up", "scroll_until_found", "back", "home",
+                "tap_text", "tap_xy", "tap_id", "tap_number", "human_tap", "human_swipe",
+                "long_press", "swipe", "scroll", "scroll_down", "scroll_up",
+                "scroll_until_found", "back", "home",
                 "recents", "notifications", "show_numbers", "hide_numbers",
                 "type_text", "press_enter", "submit_search", "wait", "open_app",
                 "update_plan", "zoom_region", "open_deep_link", "hand_to_user",
@@ -534,6 +557,7 @@ public class ScreenAgentService extends AccessibilityService {
         if (!ACTIONS.contains(action)) {
             return err("unknown action: " + action + " (allowed: " + ACTIONS + ")");
         }
+        applyNormalizedCoordinateRequest(req, action);
 
         boolean tainted = req.optBoolean("tainted", false);
         JSONObject numberTarget = null;
@@ -619,7 +643,8 @@ public class ScreenAgentService extends AccessibilityService {
         String risk = ("tap_number".equals(action) || "tap_id".equals(action))
                 ? SafetyGate.riskReason("tap_text", text)
                 : SafetyGate.riskReason("type_web_id".equals(action) ? "type_text" : action, text);
-        if (risk == null && "tap_xy".equals(action) && req.has("x") && req.has("y")) {
+        if (risk == null && ("tap_xy".equals(action) || "human_tap".equals(action))
+                && req.has("x") && req.has("y")) {
             // A coordinate tap on a risky button ("Pay now", "Delete") must ask too.
             int px = req.optInt("x", -1);
             int py = req.optInt("y", -1);
@@ -648,7 +673,7 @@ public class ScreenAgentService extends AccessibilityService {
             if (tainted) {
                 o.put("tainted", true);
             }
-            if ("tap_xy".equals(action)) {
+            if ("tap_xy".equals(action) || "human_tap".equals(action)) {
                 o.put("x", req.optInt("x", -1));
                 o.put("y", req.optInt("y", -1));
             } else if ("tap_number".equals(action) && numberTarget != null) {
@@ -750,6 +775,32 @@ public class ScreenAgentService extends AccessibilityService {
                 out.put("x", x);
                 out.put("y", y);
                 out.put("method", "gesture");
+                out.put("gesture_mode", Prefs.getGestureMode(this));
+                if (!done) {
+                    out.put("ok", false);
+                    out.put("error", "gesture was not completed");
+                }
+                break;
+            }
+            case "human_tap": {
+                if (!req.has("x") || !req.has("y")) {
+                    return err("human_tap requires integer x and y");
+                }
+                int x = req.optInt("x", -1);
+                int y = req.optInt("y", -1);
+                if (x < 0 || y < 0 || x > 20000 || y > 20000) {
+                    return err("human_tap coordinates out of range");
+                }
+                String mode = HumanGestureEngine.normalizeMode(
+                        req.optString("mode", Prefs.getGestureMode(this)));
+                boolean done = dispatchTapBlocking(x, y, pointerLabel(step, maxSteps,
+                        "Human tap (" + x + "," + y + ")"), mode);
+                out = ok("human_tap");
+                out.put("x", x);
+                out.put("y", y);
+                out.put("method", "gesture");
+                out.put("human_gesture", true);
+                out.put("gesture_mode", mode);
                 if (!done) {
                     out.put("ok", false);
                     out.put("error", "gesture was not completed");
@@ -759,7 +810,24 @@ public class ScreenAgentService extends AccessibilityService {
             case "swipe": {
                 out = doSwipe(req, pointerLabel(step, maxSteps,
                         "Swipe (" + req.optInt("x1") + "," + req.optInt("y1")
-                                + ") -> (" + req.optInt("x2") + "," + req.optInt("y2") + ")"));
+                                + ") -> (" + req.optInt("x2") + "," + req.optInt("y2") + ")"),
+                        Prefs.getGestureMode(this), false);
+                break;
+            }
+            case "human_swipe": {
+                String mode = HumanGestureEngine.normalizeMode(
+                        req.optString("mode", Prefs.getGestureMode(this)));
+                out = doSwipe(req, pointerLabel(step, maxSteps,
+                        "Human swipe (" + req.optInt("x1") + "," + req.optInt("y1")
+                                + ") -> (" + req.optInt("x2") + "," + req.optInt("y2") + ")"),
+                        mode, true);
+                break;
+            }
+            case "scroll": {
+                String direction = req.optString("direction", "down").trim().toLowerCase(Locale.ROOT);
+                boolean down = !"up".equals(direction);
+                out = doScroll(down, pointerLabel(step, maxSteps,
+                        down ? "Swipe: Scroll down" : "Swipe: Scroll up"));
                 break;
             }
             case "long_press": {
@@ -900,15 +968,59 @@ public class ScreenAgentService extends AccessibilityService {
         if (tainted) {
             out.put("tainted", true);
         }
+        if (req.optBoolean("visual_fallback", false)) {
+            out.put("visual_fallback", true);
+        }
+        if (req.optBoolean("normalized_1000", false)) {
+            out.put("normalized_1000", true);
+        }
         if (beforeSignature != null && out.optBoolean("ok", false)) {
             markTapEffect(beforeSignature, out);
         }
         return out;
     }
 
+    private void applyNormalizedCoordinateRequest(JSONObject req, String action) {
+        if (req == null) {
+            return;
+        }
+        boolean normalized = req.optBoolean("normalized_1000", false)
+                || GuiCoordinateParser.isNormalizedSpace(req);
+        if (!normalized) {
+            return;
+        }
+        try {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            int sw = Math.max(1, dm.widthPixels);
+            int sh = Math.max(1, dm.heightPixels);
+            if ("tap_xy".equals(action) || "human_tap".equals(action)
+                    || "long_press".equals(action)) {
+                if (req.has("x") && req.has("y")) {
+                    int[] px = GuiCoordinateParser.normalizedToPixels(
+                            req.optDouble("x", 0), req.optDouble("y", 0), sw, sh);
+                    req.put("x", px[0]);
+                    req.put("y", px[1]);
+                    req.put("visual_fallback", true);
+                }
+            } else if ("swipe".equals(action) || "human_swipe".equals(action)) {
+                for (String[] pair : new String[][]{{"x1", "y1"}, {"x2", "y2"}}) {
+                    if (req.has(pair[0]) && req.has(pair[1])) {
+                        int[] px = GuiCoordinateParser.normalizedToPixels(
+                                req.optDouble(pair[0], 0), req.optDouble(pair[1], 0), sw, sh);
+                        req.put(pair[0], px[0]);
+                        req.put(pair[1], px[1]);
+                    }
+                }
+                req.put("visual_fallback", true);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private static boolean isTapLikeAction(String action) {
         return "tap_text".equals(action) || "tap_id".equals(action)
-                || "tap_xy".equals(action) || "tap_number".equals(action)
+                || "tap_xy".equals(action) || "human_tap".equals(action)
+                || "tap_number".equals(action)
                 || "long_press".equals(action);
     }
 
@@ -1265,9 +1377,17 @@ public class ScreenAgentService extends AccessibilityService {
                 return "wait " + describeWaitMs(req) + "ms";
             case "long_press":
                 return "long-press at (" + req.optInt("x") + ", " + req.optInt("y") + ")";
+            case "human_tap":
+                return "human-like tap at (" + req.optInt("x") + ", " + req.optInt("y") + ")";
+            case "human_swipe":
+                return "human-like swipe from (" + req.optInt("x1") + "," + req.optInt("y1")
+                        + ") to (" + req.optInt("x2") + "," + req.optInt("y2") + ")";
             case "swipe":
                 return "swipe from (" + req.optInt("x1") + "," + req.optInt("y1")
                         + ") to (" + req.optInt("x2") + "," + req.optInt("y2") + ")";
+            case "scroll":
+                return "scroll " + ("up".equalsIgnoreCase(req.optString("direction", "down"))
+                        ? "up" : "down");
             case "open_app":
                 return "open app \"" + req.optString("app", req.optString("text", "")) + "\"";
             case "read_screen":
@@ -1356,6 +1476,24 @@ public class ScreenAgentService extends AccessibilityService {
                 Prefs.setStudyMode(this, on);
                 JSONObject o = ok(parsedAction);
                 o.put("study_mode", on);
+                o.put("transcript", text);
+                o.put("instant", true);
+                return o;
+            }
+            if ("set_gesture_mode".equals(parsedAction)) {
+                String mode = HumanGestureEngine.normalizeMode(p.optString("mode", ""));
+                Prefs.setGestureMode(this, mode);
+                JSONObject o = ok("set_gesture_mode");
+                o.put("gesture_mode", mode);
+                o.put("transcript", text);
+                o.put("instant", true);
+                return o;
+            }
+            if ("set_live_mode".equals(parsedAction)) {
+                boolean on = p.optBoolean("enabled", true);
+                Prefs.setLiveVoiceMode(this, on);
+                JSONObject o = ok("set_live_mode");
+                o.put("live_voice_mode", on);
                 o.put("transcript", text);
                 o.put("instant", true);
                 return o;
@@ -2218,6 +2356,11 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doSwipe(JSONObject req, String label) throws Exception {
+        return doSwipe(req, label, Prefs.getGestureMode(this), false);
+    }
+
+    private JSONObject doSwipe(JSONObject req, String label, String mode,
+                               boolean humanGesture) throws Exception {
         if (!req.has("x1") || !req.has("y1") || !req.has("x2") || !req.has("y2")) {
             return err("swipe requires integer x1, y1, x2, y2");
         }
@@ -2230,14 +2373,20 @@ public class ScreenAgentService extends AccessibilityService {
         int y2 = Math.max(0, Math.min(sh, req.optInt("y2", sh / 2)));
         int durationMs = Math.max(50, Math.min(2000,
                 req.optInt("duration_ms", req.optInt("ms", 300))));
-        boolean done = dispatchSwipeBlocking(x1, y1, x2, y2, durationMs, label);
-        JSONObject out = ok("swipe");
+        String normalizedMode = HumanGestureEngine.normalizeMode(
+                mode == null || mode.isEmpty() ? Prefs.getGestureMode(this) : mode);
+        boolean done = dispatchSwipeBlocking(x1, y1, x2, y2, durationMs, label, normalizedMode);
+        JSONObject out = ok(humanGesture ? "human_swipe" : "swipe");
         out.put("x1", x1);
         out.put("y1", y1);
         out.put("x2", x2);
         out.put("y2", y2);
         out.put("duration_ms", durationMs);
         out.put("method", "gesture");
+        out.put("gesture_mode", normalizedMode);
+        if (humanGesture) {
+            out.put("human_gesture", true);
+        }
         if (!done) {
             out.put("ok", false);
             out.put("error", "gesture was not completed");
@@ -2701,16 +2850,22 @@ public class ScreenAgentService extends AccessibilityService {
     // -------------------------------------------------------------- gestures
 
     private boolean dispatchTapBlocking(int x, int y, String label) {
+        return dispatchTapBlocking(x, y, label, Prefs.getGestureMode(this));
+    }
+
+    private boolean dispatchTapBlocking(int x, int y, String label, String mode) {
         PointerOverlay.showTap(this, x, y, label);
+        final String gestureMode = HumanGestureEngine.normalizeMode(mode);
+        final RectF safeBox = safeBoxAtPoint(x, y);
+        final float density = getResources().getDisplayMetrics().density;
         CountDownLatch latch = new CountDownLatch(1);
         final boolean[] ok = {false};
         mainHandler.post(() -> {
             try {
-                Path path = new Path();
-                path.moveTo(x, y);
-                GestureDescription.StrokeDescription stroke =
-                        new GestureDescription.StrokeDescription(path, 0, 80);
-                GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                HumanGestureEngine.GesturePlan plan = HumanGestureEngine.planTap(
+                        gestureMode, x, y, safeBox, density, new Random());
+                GestureDescription gesture = HumanGestureEngine.buildGesture(
+                        plan.path, plan.durationMs);
                 boolean accepted = dispatchGesture(gesture, new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gestureDescription) {
@@ -2737,6 +2892,57 @@ public class ScreenAgentService extends AccessibilityService {
             Thread.currentThread().interrupt();
         }
         return ok[0];
+    }
+
+    /**
+     * Safe target bounding box for jitter clamping: smallest visible node
+     * containing (x, y), otherwise a conservative 12dp box clipped to screen.
+     */
+    private RectF safeBoxAtPoint(final int x, final int y) {
+        RectF found = onMain(() -> {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) {
+                return null;
+            }
+            ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+            queue.add(root);
+            int visited = 0;
+            RectF best = null;
+            long bestArea = Long.MAX_VALUE;
+            while (!queue.isEmpty() && visited < 2500) {
+                AccessibilityNodeInfo n = queue.poll();
+                visited++;
+                try {
+                    Rect r = new Rect();
+                    n.getBoundsInScreen(r);
+                    if (r.width() > 0 && r.height() > 0 && r.contains(x, y)) {
+                        long area = (long) r.width() * (long) r.height();
+                        if (area < bestArea) {
+                            bestArea = area;
+                            best = new RectF(r);
+                        }
+                    }
+                    int count = n.getChildCount();
+                    for (int i = 0; i < count; i++) {
+                        AccessibilityNodeInfo child = n.getChild(i);
+                        if (child != null) {
+                            queue.add(child);
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            return best;
+        }, null);
+        if (found != null && found.width() >= 1f && found.height() >= 1f) {
+            return found;
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float pad = Math.max(8f, 12f * dm.density);
+        int sw = Math.max(1, dm.widthPixels);
+        int sh = Math.max(1, dm.heightPixels);
+        return new RectF(Math.max(0f, x - pad), Math.max(0f, y - pad),
+                Math.min(sw, x + pad), Math.min(sh, y + pad));
     }
 
     private boolean dispatchLongPressBlocking(int x, int y, int durationMs, String label) {
@@ -2782,17 +2988,20 @@ public class ScreenAgentService extends AccessibilityService {
 
     private boolean dispatchSwipeBlocking(int x1, int y1, int x2, int y2,
                                           int durationMs, String label) {
+        return dispatchSwipeBlocking(x1, y1, x2, y2, durationMs, label,
+                Prefs.getGestureMode(this));
+    }
+
+    private boolean dispatchSwipeBlocking(int x1, int y1, int x2, int y2,
+                                          int durationMs, String label, String mode) {
         PointerOverlay.showSwipe(this, x1, y1, x2, y2, label);
+        final String gestureMode = HumanGestureEngine.normalizeMode(mode);
         CountDownLatch latch = new CountDownLatch(1);
         final boolean[] ok = {false};
         mainHandler.post(() -> {
             try {
-                Path path = new Path();
-                path.moveTo(x1, y1);
-                path.lineTo(x2, y2);
-                GestureDescription.StrokeDescription stroke =
-                        new GestureDescription.StrokeDescription(path, 0, Math.max(50, durationMs));
-                GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+                GestureDescription gesture = HumanGestureEngine.buildSwipeGesture(
+                        gestureMode, x1, y1, x2, y2, Math.max(50, durationMs), new Random());
                 boolean accepted = dispatchGesture(gesture, new GestureResultCallback() {
                     @Override
                     public void onCompleted(GestureDescription gestureDescription) {
@@ -2877,6 +3086,13 @@ public class ScreenAgentService extends AccessibilityService {
         if (isProtectedScreenActive()) {
             Log.i(TAG, "screenshot paused: protected banking/UPI/password screen");
             return null;
+        }
+        ScreenAgentService svc = instance;
+        if (svc != null && Prefs.isLiveVisionCacheEnabled(svc)) {
+            String cached = LiveScreenCache.getFreshFrameBase64();
+            if (cached != null && !cached.isEmpty()) {
+                return cached;
+            }
         }
         return captureScreenshotBase64Internal();
     }

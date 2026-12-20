@@ -34,6 +34,9 @@ public final class ProviderEngine {
     public static final String PRESET_OPENAI = "openai";
     public static final String PRESET_CLAUDE_OPENROUTER = "claude_openrouter";
     public static final String PRESET_LOCAL = "local";
+    public static final String PRESET_GUI_OWL = "gui_owl";
+    public static final String PRESET_UI_TARS = "ui_tars";
+    public static final String PRESET_AUTOGLM = "autoglm";
 
     public static final String GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
     public static final String GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
@@ -41,12 +44,18 @@ public final class ProviderEngine {
     public static final String DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1";
     public static final String OPENAI_BASE_URL = "https://api.openai.com/v1";
     public static final String LOCAL_BASE_URL = "http://127.0.0.1:8080/v1";
+    public static final String GUI_OWL_BASE_URL = OPENROUTER_BASE_URL;
+    public static final String UI_TARS_BASE_URL = OPENROUTER_BASE_URL;
+    public static final String AUTOGLM_BASE_URL = OPENROUTER_BASE_URL;
 
     public static final String DEFAULT_MODEL_OPENROUTER = "openai/gpt-4o-mini";
     public static final String DEFAULT_MODEL_DEEPSEEK = "deepseek-chat";
     public static final String DEFAULT_MODEL_OPENAI = "gpt-4o-mini";
     public static final String DEFAULT_MODEL_CLAUDE = "anthropic/claude-3.5-sonnet";
     public static final String DEFAULT_MODEL_LOCAL = "local-model";
+    public static final String DEFAULT_MODEL_GUI_OWL = "gui-owl-1.5";
+    public static final String DEFAULT_MODEL_UI_TARS = "ui-tars-1.5";
+    public static final String DEFAULT_MODEL_AUTOGLM = "autoglm-phone";
 
     private static final String FILE = "stardive_provider";
     private static final String KEY_PROVIDER_ID = "provider_id";
@@ -78,6 +87,10 @@ public final class ProviderEngine {
         public boolean isLocal() {
             return PRESET_LOCAL.equals(id);
         }
+
+        public boolean isGuiGrounding() {
+            return isGuiGroundingId(id);
+        }
     }
 
     public static final class Config {
@@ -100,6 +113,15 @@ public final class ProviderEngine {
         public boolean isLocal() {
             return PRESET_LOCAL.equals(providerId);
         }
+
+        public boolean isGuiGrounding() {
+            return isGuiGroundingId(providerId);
+        }
+    }
+
+    public static boolean isGuiGroundingId(String providerId) {
+        return PRESET_GUI_OWL.equals(providerId) || PRESET_UI_TARS.equals(providerId)
+                || PRESET_AUTOGLM.equals(providerId);
     }
 
     public static final class ProviderException extends Exception {
@@ -118,7 +140,10 @@ public final class ProviderEngine {
                 new Preset(PRESET_DEEPSEEK, "DeepSeek", DEEPSEEK_BASE_URL, DEFAULT_MODEL_DEEPSEEK),
                 new Preset(PRESET_OPENAI, "OpenAI", OPENAI_BASE_URL, DEFAULT_MODEL_OPENAI),
                 new Preset(PRESET_CLAUDE_OPENROUTER, "Claude (OpenRouter)", OPENROUTER_BASE_URL, DEFAULT_MODEL_CLAUDE),
-                new Preset(PRESET_LOCAL, "Local Server", LOCAL_BASE_URL, DEFAULT_MODEL_LOCAL)
+                new Preset(PRESET_LOCAL, "Local Server", LOCAL_BASE_URL, DEFAULT_MODEL_LOCAL),
+                new Preset(PRESET_GUI_OWL, "GUI-Owl-1.5", GUI_OWL_BASE_URL, DEFAULT_MODEL_GUI_OWL),
+                new Preset(PRESET_UI_TARS, "UI-TARS-1.5", UI_TARS_BASE_URL, DEFAULT_MODEL_UI_TARS),
+                new Preset(PRESET_AUTOGLM, "Open-AutoGLM", AUTOGLM_BASE_URL, DEFAULT_MODEL_AUTOGLM)
         };
     }
 
@@ -379,6 +404,104 @@ public final class ProviderEngine {
         } finally {
             conn.disconnect();
         }
+    }
+
+    /**
+     * Stardive v1.2.0 Mode B SSE token streaming for any OpenAI-compatible
+     * provider (OpenRouter / DeepSeek / OpenAI / Local 127.0.0.1). Parses
+     * "data: " chunks and invokes listener.onDelta() as tokens arrive.
+     * Returns the complete streamed text.
+     */
+    public static String streamOpenAi(Config cfg, String key, String systemPrompt,
+                                      String userText, String imageBase64,
+                                      StreamListener listener) throws Exception {
+        JSONObject payload = new JSONObject();
+        payload.put("model", cfg.model);
+        payload.put("stream", true);
+        JSONArray messages = new JSONArray();
+        JSONObject system = new JSONObject();
+        system.put("role", "system");
+        system.put("content", systemPrompt);
+        messages.put(system);
+        JSONObject user = new JSONObject();
+        user.put("role", "user");
+        if (imageBase64 != null && !imageBase64.isEmpty()) {
+            JSONArray content = new JSONArray();
+            JSONObject textPart = new JSONObject();
+            textPart.put("type", "text");
+            textPart.put("text", userText);
+            content.put(textPart);
+            JSONObject imagePart = new JSONObject();
+            imagePart.put("type", "image_url");
+            JSONObject imageUrl = new JSONObject();
+            imageUrl.put("url", "data:image/jpeg;base64," + imageBase64);
+            imagePart.put("image_url", imageUrl);
+            content.put(imagePart);
+            user.put("content", content);
+        } else {
+            user.put("content", userText);
+        }
+        messages.put(user);
+        payload.put("messages", messages);
+        payload.put("temperature", 0.2);
+        payload.put("max_tokens", 512);
+
+        String url = buildOpenAiUrl(cfg.baseUrl);
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        conn.setRequestProperty("Accept", "text/event-stream");
+        String authKey = key == null ? "" : key.trim();
+        if (!authKey.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + authKey);
+        }
+        byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+        conn.setDoOutput(true);
+        conn.setFixedLengthStreamingMode(body.length);
+        try {
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(body);
+            }
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (code >= 400) {
+                String responseText = readAll(stream);
+                throw httpError(code, responseText, authKey);
+            }
+            StringBuilder full = new StringBuilder();
+            if (stream == null) {
+                throw new ProviderException("Provider returned an empty stream", false);
+            }
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (FastVadStreamingVoice.SseParser.isDone(line)) {
+                        break;
+                    }
+                    String delta = FastVadStreamingVoice.SseParser.extractDelta(line);
+                    if (delta != null && !delta.isEmpty()) {
+                        full.append(delta);
+                        if (listener != null) {
+                            listener.onDelta(delta);
+                        }
+                    }
+                }
+            }
+            String text = full.toString().trim();
+            if (text.isEmpty()) {
+                throw new ProviderException("Provider returned an empty response", false);
+            }
+            return text;
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    public interface StreamListener {
+        void onDelta(String delta);
     }
 
     public static String testOpenAi(Context context, Config cfg) throws Exception {
