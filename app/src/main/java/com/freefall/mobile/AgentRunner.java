@@ -263,7 +263,11 @@ public final class AgentRunner {
                 String localAct = decision.optString("action", "").trim();
                 String localReply = decision.optString("reply", "Done").trim();
                 long localBaseline = ScreenAgentService.getLastEventTimestamp();
-                ExecResult localRes = executeAction(localAct, decision, step);
+                ExecResult localRes = null;
+                try {
+                    localRes = executeAction(localAct, decision, step);
+                } catch (Exception ignored) {
+                }
                 long dMs = SystemClock.uptimeMillis() - dStart;
                 long sStart = SystemClock.uptimeMillis();
                 settleAfterAction(localBaseline);
