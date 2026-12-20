@@ -198,6 +198,23 @@ public class OverlayService extends Service {
             stopListeningSession();
             return START_STICKY;
         }
+        if (intent != null && ACTION_START_LISTENING.equals(intent.getAction())) {
+            mainHandler.post(() -> OverlayService.this.onPillTapped());
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_REPOSITION_PILL.equals(intent.getAction())) {
+            if (pill != null && pillParams != null && windowManager != null) {
+                pillParams.y = dp(4);
+        if (Prefs.isPillBelowStatusBar(this)) {
+            pillParams.y = dp(38);
+        }
+                try {
+                    windowManager.updateViewLayout(pill, pillParams);
+                } catch (Exception ignored) {
+                }
+            }
+            return START_STICKY;
+        }
         if (intent != null && ACTION_RUN_ROUTINE.equals(intent.getAction())) {
             String task = intent.getStringExtra(RoutineScheduler.EXTRA_ROUTINE_TASK);
             if (task != null && !task.trim().isEmpty()) {
@@ -409,7 +426,7 @@ public class OverlayService extends Service {
         pill.setListener(new StatusBarIslandOverlay.Listener() {
             @Override
             public void onPillTapped() {
-                onPillTapped();
+                OverlayService.this.onPillTapped();
             }
 
             @Override
@@ -444,7 +461,7 @@ public class OverlayService extends Service {
                 type, flags, PixelFormat.TRANSLUCENT);
         pillParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         pillParams.x = 0;
-        pillParams.y = dp(4);
+        pillParams.y = Prefs.isPillBelowStatusBar(this) ? dp(38) : dp(4);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             pillParams.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;

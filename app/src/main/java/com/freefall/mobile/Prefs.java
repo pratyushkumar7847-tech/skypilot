@@ -19,6 +19,7 @@ public final class Prefs {
     private static final String KEY_LIVE_VISION_CACHE = "live_vision_cache";
     private static final String KEY_QUICK_WRITE = "quick_write_enabled";
     private static final String KEY_COACH_MODE = "coach_mode";
+    private static final String KEY_PILL_BELOW_BAR = "pill_below_status_bar";
 
     private Prefs() {
     }
@@ -189,6 +190,19 @@ public final class Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_COACH_MODE, enabled)
+                .apply();
+    }
+
+    /** Place floating pill cleanly below status bar (avoids camera cutout & shade conflict). Default ON. */
+    public static boolean isPillBelowStatusBar(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PILL_BELOW_BAR, true);
+    }
+
+    public static void setPillBelowStatusBar(Context context, boolean below) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PILL_BELOW_BAR, below)
                 .apply();
     }
 }

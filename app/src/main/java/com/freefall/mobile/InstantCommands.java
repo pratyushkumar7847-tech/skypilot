@@ -103,9 +103,9 @@ public final class InstantCommands {
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern STOP_DICTATION = Pattern.compile(
             "^(?:stop\\s+typing|stop\\s+dictation|stop\\s+mic|mic\\s+band(?:\\s+karo)?|"
-                    + "band\\s+karo|band\\s+kar\\s+do|band\\s+kar|"
+                    + "band\\s+karo|band\\s+kar\\s+do|band\\s+kar|band\\s+ho\\s+ja|band\\s+kar\\s+de|ruk\\s+ja|"
                     + "typing\\s+band\\s+karo|typing\\s+band|"
-                    + "माइक\\s+बंद(?:\\s+करो)?|टाइपिंग\\s+बंद(?:\\s+करो)?|बंद\\s+करो)$",
+                    + "माइक\\s+बंद(?:\\s+करो)?|टाइपिंग\\s+बंद(?:\\s+करो)?|बंद\\s+करो|बंद\\s+हो\\s+जा|बंद\\s+कर\\s+दे|रुक\\s+जा)$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern OPEN_APP_PREFIX = Pattern.compile(
             "^(?:open|launch)\\s+(?:(?:the\\s+)?app\\s+)?(.+)$",

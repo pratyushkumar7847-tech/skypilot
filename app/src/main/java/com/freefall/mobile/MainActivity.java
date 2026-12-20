@@ -56,10 +56,17 @@ public class MainActivity extends Activity {
     private EditText providerKeyInput;
     private TextView providerStatus;
     private String currentProviderId = ProviderEngine.PRESET_GEMINI;
+    private int classicStartIndex = -1;
+    private boolean classicOpen = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            getWindow().setStatusBarColor(0xFF000000);
+            getWindow().setNavigationBarColor(0xFF000000);
+        } catch (Exception ignored) {
+        }
         setContentView(buildUi());
         new Thread(() -> {
             try {
@@ -80,7 +87,7 @@ public class MainActivity extends Activity {
 
     private View buildUi() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(0xFFF8FAFC);
+        scroll.setBackgroundColor(0xFF000000);
         scroll.setFillViewport(true);
 
         LinearLayout root = new LinearLayout(this);
@@ -91,24 +98,121 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText("Stardive");
-        title.setTextSize(26);
-        title.setTextColor(0xFF0F172A);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextSize(28);
+        title.setTextColor(0xFFF2F2F2);
+        title.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL));
+        title.setPadding(dp(4), dp(8), 0, dp(14));
         root.addView(title);
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("v1.7.0 \u2022 Dev Workstation, 3-Slot Visual Memory, Speed Monster & Routines\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
-        subtitle.setTextSize(14);
-        subtitle.setTextColor(0xFF475569);
-        subtitle.setPadding(0, dp(4), 0, dp(16));
-        root.addView(subtitle);
+        // Sleek pill search/quick-command bar (#1F1F1F, 24dp radius)
+        TextView searchPill = new TextView(this);
+        searchPill.setText("\uD83D\uDD0D   Tap to start voice or search settings");
+        searchPill.setTextSize(14);
+        searchPill.setTextColor(0xFF8E8E93);
+        searchPill.setBackground(pillBox(0xFF1F1F1F, 24));
+        searchPill.setPadding(dp(18), dp(12), dp(18), dp(12));
+        searchPill.setOnClickListener(v -> triggerStartListening());
+        root.addView(searchPill, matchWrap(0, 0, 0, dp(18)));
 
+        // Card 1: Profile-style Hero Card (#161616, 20dp radius)
+        LinearLayout heroCard = settingsCard();
+        LinearLayout heroRow = new LinearLayout(this);
+        heroRow.setOrientation(LinearLayout.HORIZONTAL);
+        heroRow.setGravity(Gravity.CENTER_VERTICAL);
+        heroRow.setPadding(dp(16), dp(16), dp(16), dp(16));
+        TextView avatar = new TextView(this);
+        avatar.setText("\u2726");
+        avatar.setTextSize(22);
+        avatar.setTextColor(0xFF000000);
+        avatar.setGravity(Gravity.CENTER);
+        avatar.setBackground(pillBox(0xFFD8B4FE, 26));
+        heroRow.addView(avatar, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        LinearLayout heroText = new LinearLayout(this);
+        heroText.setOrientation(LinearLayout.VERTICAL);
+        heroText.setPadding(dp(14), 0, dp(8), 0);
+        TextView heroTitle = new TextView(this);
+        heroTitle.setText("Stardive Voice Agent");
+        heroTitle.setTextSize(17);
+        heroTitle.setTextColor(0xFFF2F2F2);
+        heroText.addView(heroTitle);
         statusView = new TextView(this);
-        statusView.setTextSize(14);
-        statusView.setTextColor(0xFF0F172A);
-        statusView.setBackgroundColor(0xFFE2E8F0);
-        statusView.setPadding(dp(14), dp(12), dp(14), dp(12));
-        root.addView(statusView, matchWrap(0, 0, 0, dp(14)));
+        statusView.setTextSize(13);
+        statusView.setTextColor(0xFF8E8E93);
+        statusView.setPadding(0, dp(3), 0, 0);
+        heroText.addView(statusView);
+        heroRow.addView(heroText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView heroChev = new TextView(this);
+        heroChev.setText("\u203A");
+        heroChev.setTextSize(22);
+        heroChev.setTextColor(0xFF666666);
+        heroRow.addView(heroChev);
+        heroCard.addView(heroRow);
+        heroCard.setOnClickListener(v -> triggerStartListening());
+        root.addView(heroCard, matchWrap(0, 0, 0, dp(14)));
+
+        // Card 2: Core Setup (Permissions, Pill, Voice, Gemini Key)
+        LinearLayout cardCore = settingsCard();
+        addSettingsRow(cardCore, "\u26E8", "Permissions",
+                Settings.canDrawOverlays(this) && isAccessibilityEnabled() ? "Ready" : "Setup",
+                false, v -> showQuickPermissionsDialog());
+        addSettingsRow(cardCore, "\u25C9", "Floating status pill",
+                Prefs.isPillBelowStatusBar(this) ? "Below bar" : "Top notch",
+                true, v -> togglePillPositionLive());
+        addSettingsRow(cardCore, "\u266B", "Voice & speed", "400ms",
+                true, v -> {
+                    Prefs.setCoachMode(this, false);
+                    Prefs.setStreamingTtsEnabled(this, true);
+                    triggerStartListening();
+                });
+        addSettingsRow(cardCore, "\u2728", "Gemini API key",
+                SecureVault.hasKey(this, SecureVault.KEY_1) ? "Saved" : "Add key",
+                true, v -> openClassicControls(root));
+        root.addView(cardCore, matchWrap(0, 0, 0, dp(14)));
+
+        // Card 3: Smart Features (Flows, Rules, Notifications, Routines)
+        LinearLayout cardSmart = settingsCard();
+        addSettingsRow(cardSmart, "\u21BB", "Saved flows & routines", "0-AI",
+                false, v -> openClassicControls(root));
+        addSettingsRow(cardSmart, "\u2699", "Notification brain",
+                StardiveNotificationService.isListenerEnabled(this) ? "On" : "Off",
+                true, v -> {
+                    try {
+                        startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                    } catch (Exception e) {
+                        toast("Open Settings > Notification access > Stardive");
+                    }
+                });
+        addSettingsRow(cardSmart, "\u25A3", "Ad-free AI browser", "",
+                true, v -> {
+                    try {
+                        startActivity(new Intent(this, AdFreeAiBrowserActivity.class));
+                    } catch (Exception e) {
+                        toast("Could not open browser");
+                    }
+                });
+        addSettingsRow(cardSmart, "\u231A", "Chat history", "",
+                true, v -> showChatHistoryDialog());
+        root.addView(cardSmart, matchWrap(0, 0, 0, dp(14)));
+
+        // Card 4: System & All Controls
+        LinearLayout cardSys = settingsCard();
+        addSettingsRow(cardSys, "\u26A1", "Start / stop pill",
+                isPillRunning() ? "On" : "Off",
+                false, v -> {
+                    if (isPillRunning()) {
+                        stopService(new Intent(this, OverlayService.class));
+                        toast("Pill stopped");
+                    } else {
+                        startPill();
+                    }
+                    refreshStatus();
+                });
+        addSettingsRow(cardSys, "\u2630", "All settings & API keys", "Expand",
+                true, v -> toggleClassicControls(root));
+        root.addView(cardSys, matchWrap(0, 0, 0, dp(16)));
+
+        // Classic Sections 1-5 start cleanly collapsed underneath (all tests & power controls preserved!)
+        classicStartIndex = root.getChildCount();
 
         addSectionLabel(root, "1. Permissions");
         addButton(root, "Grant overlay permission (draw over apps)", v -> {
@@ -132,14 +236,14 @@ public class MainActivity extends Activity {
         accHint.setText("In Accessibility, choose Installed apps \u2192 Stardive Screen Agent and turn it on. "
                 + "This enables the local agent on 127.0.0.1:8765.");
         accHint.setTextSize(13);
-        accHint.setTextColor(0xFF64748B);
+        accHint.setTextColor(0xFF737373);
         accHint.setPadding(dp(2), dp(2), dp(2), dp(12));
         root.addView(accHint);
 
         addSectionLabel(root, "2. Floating status pill");
         pillView = new TextView(this);
         pillView.setTextSize(13);
-        pillView.setTextColor(0xFF334155);
+        pillView.setTextColor(0xFF262626);
         pillView.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(pillView);
 
@@ -154,7 +258,7 @@ public class MainActivity extends Activity {
         previewLabel = new TextView(this);
         previewLabel.setText("Live pill preview: IDLE\nCycle all 7 states instantly -\nno API key or Termux needed.");
         previewLabel.setTextSize(13);
-        previewLabel.setTextColor(0xFF475569);
+        previewLabel.setTextColor(0xFF737373);
         previewLabel.setLineSpacing(dp(2), 1f);
         previewRow.addView(previewLabel, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -173,7 +277,7 @@ public class MainActivity extends Activity {
                 + "Tap again to expand with Mute and Stop controls. Anything else is queued for the Termux brain. "
                 + "Risky actions ask for confirmation on screen.");
         pillHint.setTextSize(13);
-        pillHint.setTextColor(0xFF64748B);
+        pillHint.setTextColor(0xFF737373);
         pillHint.setPadding(dp(2), dp(2), dp(2), dp(12));
         root.addView(pillHint);
 
@@ -191,14 +295,14 @@ public class MainActivity extends Activity {
         safetyHint.setText("Risky targets (pay, send, delete, uninstall, password, OTP, transfer, purchase, \u2026) "
                 + "always require an explicit confirmation, and dry-run never injects input.");
         safetyHint.setTextSize(13);
-        safetyHint.setTextColor(0xFF64748B);
+        safetyHint.setTextColor(0xFF737373);
         safetyHint.setPadding(dp(2), 0, dp(2), dp(12));
         root.addView(safetyHint);
 
         addSectionLabel(root, "4. Local agent endpoint");
         agentView = new TextView(this);
         agentView.setTextSize(13);
-        agentView.setTextColor(0xFF334155);
+        agentView.setTextColor(0xFF262626);
         agentView.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(agentView);
         addButton(root, "Check local agent (GET /health)", v -> checkAgent());
@@ -209,7 +313,7 @@ public class MainActivity extends Activity {
                 + "In Termux: python3 ~/freefall-mobile/brain_bridge.py\n"
                 + "It reads GEMINI_API_KEY_1 / GEMINI_API_KEY_2 only from ~/freefall-mobile/.env.");
         foot.setTextSize(12);
-        foot.setTextColor(0xFF64748B);
+        foot.setTextColor(0xFF737373);
         foot.setPadding(0, dp(14), 0, 0);
         root.addView(foot);
 
@@ -237,7 +341,7 @@ public class MainActivity extends Activity {
                 + "Saved Gemini keys are encrypted on-device with Android Keystore AES/GCM. "
                 + "Optional PIN lock uses PBKDF2-HMAC-SHA256 + salt. Keys are never shown or logged.");
         vaultHint.setTextSize(13);
-        vaultHint.setTextColor(0xFF64748B);
+        vaultHint.setTextColor(0xFF737373);
         vaultHint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(vaultHint);
 
@@ -256,7 +360,7 @@ public class MainActivity extends Activity {
 
         vaultStatus = new TextView(this);
         vaultStatus.setTextSize(13);
-        vaultStatus.setTextColor(0xFF334155);
+        vaultStatus.setTextColor(0xFF262626);
         vaultStatus.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(vaultStatus);
         refreshVaultStatus();
@@ -267,7 +371,7 @@ public class MainActivity extends Activity {
 
         testStatus = new TextView(this);
         testStatus.setTextSize(13);
-        testStatus.setTextColor(0xFF334155);
+        testStatus.setTextColor(0xFF262626);
         testStatus.setPadding(dp(2), 0, dp(2), dp(8));
         testStatus.setText("Gemini test: not run");
         root.addView(testStatus);
@@ -278,7 +382,7 @@ public class MainActivity extends Activity {
                 + "so brain_bridge.py and android_mcp.py can authenticate to /screen, /command and /voice. "
                 + "/health stays open for status.");
         tokenHint.setTextSize(13);
-        tokenHint.setTextColor(0xFF64748B);
+        tokenHint.setTextColor(0xFF737373);
         tokenHint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(tokenHint);
 
@@ -286,7 +390,7 @@ public class MainActivity extends Activity {
         chatHistoryButton.setText("Chat History");
         chatHistoryButton.setAllCaps(false);
         chatHistoryButton.setTextSize(13);
-        chatHistoryButton.setBackgroundColor(0xFF0F766E);
+        chatHistoryButton.setBackgroundColor(0xFF0D0D0D);
         chatHistoryButton.setTextColor(Color.WHITE);
         chatHistoryButton.setPadding(dp(12), dp(6), dp(12), dp(6));
         chatHistoryButton.setMinimumHeight(0);
@@ -298,10 +402,28 @@ public class MainActivity extends Activity {
         root.addView(chatHistoryButton, chatLp);
 
         // ---- v1.0.0 controls appended cleanly to Section 5 ----
+        final int advancedStartIndex = root.getChildCount() + 1;
+        final boolean[] advancedOpen = {false};
+        final Button advancedToggleBtn = new Button(this);
+        advancedToggleBtn.setText("Advanced Settings  \u25be");
+        advancedToggleBtn.setAllCaps(false);
+        advancedToggleBtn.setTextColor(0xFFA3A3A3);
+        advancedToggleBtn.setBackground(roundedBox(0xFF0A0A0A, 0xFF242424, 14));
+        advancedToggleBtn.setPadding(dp(14), dp(11), dp(14), dp(11));
+        advancedToggleBtn.setOnClickListener(v -> {
+            advancedOpen[0] = !advancedOpen[0];
+            advancedToggleBtn.setText(advancedOpen[0] ? "Hide Advanced  \u25b4" : "Advanced Settings  \u25be");
+            int vis = advancedOpen[0] ? View.VISIBLE : View.GONE;
+            for (int idx = advancedStartIndex; idx < root.getChildCount(); idx++) {
+                root.getChildAt(idx).setVisibility(vis);
+            }
+        });
+        root.addView(advancedToggleBtn, matchWrap(0, dp(10), 0, dp(10)));
+
         TextView v1Label = new TextView(this);
         v1Label.setText("v1.1.0: Pro Voice, Macros, Study Mode & Local MCP");
         v1Label.setTextSize(14);
-        v1Label.setTextColor(0xFF0F172A);
+        v1Label.setTextColor(0xFFFFFFFF);
         v1Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         v1Label.setPadding(0, dp(8), 0, dp(6));
         root.addView(v1Label);
@@ -344,7 +466,7 @@ public class MainActivity extends Activity {
                 + "/sdcard/Download/Stardive_Notes.md. The loopback /mcp endpoint serves the "
                 + "same local agent on http://127.0.0.1:8765/mcp.");
         v1Hint.setTextSize(13);
-        v1Hint.setTextColor(0xFF64748B);
+        v1Hint.setTextColor(0xFF737373);
         v1Hint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(v1Hint);
 
@@ -352,7 +474,7 @@ public class MainActivity extends Activity {
         TextView v11Label = new TextView(this);
         v11Label.setText("v1.1.0: BYOK Provider Engine & Ad-Free AI Browser");
         v11Label.setTextSize(14);
-        v11Label.setTextColor(0xFF0F172A);
+        v11Label.setTextColor(0xFFFFFFFF);
         v11Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         v11Label.setPadding(0, dp(8), 0, dp(6));
         root.addView(v11Label);
@@ -389,7 +511,7 @@ public class MainActivity extends Activity {
 
         providerStatus = new TextView(this);
         providerStatus.setTextSize(13);
-        providerStatus.setTextColor(0xFF334155);
+        providerStatus.setTextColor(0xFF262626);
         providerStatus.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(providerStatus);
         refreshProviderStatus();
@@ -404,7 +526,7 @@ public class MainActivity extends Activity {
                 + "Ad-Free Browser blocks ad/tracker/video-ad requests and hides ad containers with CSS + MutationObserver. "
                 + "Agent tools: open_adfree_browser, extract_web_elements, click_web_id, type_web_id.");
         v11Hint.setTextSize(13);
-        v11Hint.setTextColor(0xFF64748B);
+        v11Hint.setTextColor(0xFF737373);
         v11Hint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(v11Hint);
 
@@ -412,14 +534,14 @@ public class MainActivity extends Activity {
         TextView v12Label = new TextView(this);
         v12Label.setText("v1.2.0: Instant Voice, 0ms Live Screen Vision & Human Gestures");
         v12Label.setTextSize(14);
-        v12Label.setTextColor(0xFF0F172A);
+        v12Label.setTextColor(0xFFFFFFFF);
         v12Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         v12Label.setPadding(0, dp(8), 0, dp(6));
         root.addView(v12Label);
 
         final TextView gestureStatus = new TextView(this);
         gestureStatus.setTextSize(13);
-        gestureStatus.setTextColor(0xFF334155);
+        gestureStatus.setTextColor(0xFF262626);
         gestureStatus.setPadding(dp(2), 0, dp(2), dp(6));
         gestureStatus.setText("Gesture mode: " + Prefs.getGestureMode(this));
         root.addView(gestureStatus);
@@ -482,7 +604,7 @@ public class MainActivity extends Activity {
                 + "or punctuation (. ! ? ,). GUI-grounding presets map 0-1000 coordinates to pixels "
                 + "with 400ms Check-Then-Act and 2x zoom_region retry. Quick Settings tile: Stardive.");
         v12Hint.setTextSize(13);
-        v12Hint.setTextColor(0xFF64748B);
+        v12Hint.setTextColor(0xFF737373);
         v12Hint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(v12Hint);
 
@@ -490,7 +612,7 @@ public class MainActivity extends Activity {
         TextView v13Label = new TextView(this);
         v13Label.setText("v1.3.0: Smart App-Aware Quick Write & Zero-Touch Live Voice Coach");
         v13Label.setTextSize(14);
-        v13Label.setTextColor(0xFF0F172A);
+        v13Label.setTextColor(0xFFFFFFFF);
         v13Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         v13Label.setPadding(0, dp(8), 0, dp(6));
         root.addView(v13Label);
@@ -529,7 +651,7 @@ public class MainActivity extends Activity {
                 + "touch, gesture, click and type actions are hard-blocked. Voice: \"quick write on/off\", "
                 + "\"coach mode on/off\". Emergency kill switch: 3x Volume Down.");
         v13Hint.setTextSize(13);
-        v13Hint.setTextColor(0xFF64748B);
+        v13Hint.setTextColor(0xFF737373);
         v13Hint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(v13Hint);
 
@@ -537,7 +659,7 @@ public class MainActivity extends Activity {
         TextView v16Label = new TextView(this);
         v16Label.setText("v1.6.0: Notification Brain, Per-App Rules, Flows & Routines");
         v16Label.setTextSize(13);
-        v16Label.setTextColor(0xFF0F172A);
+        v16Label.setTextColor(0xFFFFFFFF);
         v16Label.setPadding(dp(2), dp(8), dp(2), dp(4));
         root.addView(v16Label);
 
@@ -565,6 +687,10 @@ public class MainActivity extends Activity {
         devCheckBtn.setOnClickListener(v -> runTermuxDevCheckDialog());
         root.addView(devCheckBtn);
 
+        for (int idx = classicStartIndex; idx < root.getChildCount(); idx++) {
+            root.getChildAt(idx).setVisibility(View.GONE);
+        }
+        applyDarkTheme(root);
         return scroll;
     }
 
@@ -807,8 +933,8 @@ public class MainActivity extends Activity {
     private EditText makeSecretField(String hint) {
         EditText field = new EditText(this);
         field.setHint(hint);
-        field.setHintTextColor(0xFF64748B);
-        field.setTextColor(0xFF0F172A);
+        field.setHintTextColor(0xFF737373);
+        field.setTextColor(0xFFFFFFFF);
         field.setTextSize(14);
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -996,7 +1122,7 @@ public class MainActivity extends Activity {
         TextView label = new TextView(this);
         label.setText(text);
         label.setTextSize(16);
-        label.setTextColor(0xFF0F766E);
+        label.setTextColor(0xFF8E8E93);
         label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         label.setPadding(0, dp(8), 0, dp(6));
         root.addView(label);
@@ -1011,7 +1137,7 @@ public class MainActivity extends Activity {
             TextView empty = new TextView(this);
             empty.setText("No saved sessions yet. Tap the Stardive status pill and speak to start one.");
             empty.setTextSize(14);
-            empty.setTextColor(0xFF475569);
+            empty.setTextColor(0xFF737373);
             empty.setPadding(0, dp(12), 0, dp(12));
             content.addView(empty);
         } else {
@@ -1036,7 +1162,7 @@ public class MainActivity extends Activity {
                 summary.setText(title + "\n" + when + " \u2022 " + turns
                         + (turns == 1 ? " turn" : " turns"));
                 summary.setTextSize(13);
-                summary.setTextColor(0xFF0F172A);
+                summary.setTextColor(0xFFFFFFFF);
                 summary.setMaxLines(3);
                 row.addView(summary, new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1099,7 +1225,7 @@ public class MainActivity extends Activity {
         TextView body = new TextView(this);
         body.setText(sb.toString());
         body.setTextSize(14);
-        body.setTextColor(0xFF0F172A);
+        body.setTextColor(0xFFFFFFFF);
         body.setPadding(dp(20), dp(12), dp(20), dp(12));
         ScrollView detailScroll = new ScrollView(this);
         detailScroll.addView(body);
@@ -1126,8 +1252,8 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setBackgroundColor(0xFF0F766E);
-        b.setTextColor(Color.WHITE);
+        b.setBackground(roundedBox(0xFF0D0D0D, 0xFF262626, 12));
+        b.setTextColor(0xFFFFFFFF);
         b.setPadding(dp(14), dp(10), dp(14), dp(10));
         b.setOnClickListener(listener);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1302,6 +1428,169 @@ public class MainActivity extends Activity {
 
     private void toast(String message) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private android.graphics.drawable.GradientDrawable pillBox(int fill, int radiusDp) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private LinearLayout settingsCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(pillBox(0xFF161616, 20));
+        return card;
+    }
+
+    private void addSettingsRow(LinearLayout card, String iconGlyph, String label,
+                                String rightValue, boolean withDivider,
+                                View.OnClickListener listener) {
+        if (withDivider) {
+            View div = new View(this);
+            div.setBackgroundColor(0xFF262626);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 1);
+            dlp.leftMargin = dp(54);
+            dlp.rightMargin = dp(16);
+            card.addView(div, dlp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(15), dp(16), dp(15));
+        row.setOnClickListener(listener);
+
+        TextView icon = new TextView(this);
+        icon.setText(iconGlyph);
+        icon.setTextSize(18);
+        icon.setTextColor(0xFFD8B4FE);
+        icon.setGravity(Gravity.CENTER);
+        row.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextSize(15.5f);
+        tv.setTextColor(0xFFE5E5E5);
+        tv.setPadding(dp(14), 0, dp(8), 0);
+        row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (rightValue != null && !rightValue.isEmpty()) {
+            TextView rv = new TextView(this);
+            rv.setText(rightValue);
+            rv.setTextSize(13.5f);
+            rv.setTextColor(0xFF737373);
+            rv.setPadding(0, 0, dp(6), 0);
+            row.addView(rv);
+        }
+
+        TextView chev = new TextView(this);
+        chev.setText("\u203A");
+        chev.setTextSize(20);
+        chev.setTextColor(0xFF666666);
+        row.addView(chev);
+
+        card.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void triggerStartListening() {
+        Prefs.setCoachMode(this, false);
+        if (!Settings.canDrawOverlays(this)
+                || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            startPill();
+            return;
+        }
+        try {
+            Intent li = new Intent(this, OverlayService.class);
+            li.setAction(OverlayService.ACTION_START_LISTENING);
+            startForegroundService(li);
+            toast("Listening... bolo: YouTube kholo / niche / band ho ja");
+        } catch (Exception e) {
+            toast("Mic start error: " + e.getMessage());
+        }
+    }
+
+    private void togglePillPositionLive() {
+        boolean next = !Prefs.isPillBelowStatusBar(this);
+        Prefs.setPillBelowStatusBar(this, next);
+        if (isPillRunning()) {
+            Intent ri = new Intent(this, OverlayService.class);
+            ri.setAction(OverlayService.ACTION_REPOSITION_PILL);
+            try {
+                startService(ri);
+            } catch (Exception ignored) {
+            }
+        }
+        toast(next ? "Pill: Below status bar" : "Pill: Top notch");
+    }
+
+    private void showQuickPermissionsDialog() {
+        String[] items = {
+                "Overlay permission (" + (Settings.canDrawOverlays(this) ? "ON" : "OFF") + ")",
+                "Accessibility Screen Agent (" + (isAccessibilityEnabled() ? "ON" : "OFF") + ")",
+                "Microphone + Notifications"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Permissions")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Exception ignored) {
+                        }
+                    } else if (which == 1) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                        } catch (Exception ignored) {
+                        }
+                    } else {
+                        requestRuntimePermissions();
+                    }
+                })
+                .show();
+    }
+
+    private void toggleClassicControls(LinearLayout root) {
+        classicOpen = !classicOpen;
+        int vis = classicOpen ? View.VISIBLE : View.GONE;
+        for (int idx = classicStartIndex; idx < root.getChildCount(); idx++) {
+            root.getChildAt(idx).setVisibility(vis);
+        }
+    }
+
+    private void openClassicControls(LinearLayout root) {
+        if (!classicOpen) {
+            toggleClassicControls(root);
+        }
+    }
+
+    private android.graphics.drawable.GradientDrawable roundedBox(int fill, int stroke, int radiusDp) {
+        android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        d.setStroke(dp(1), stroke);
+        return d;
+    }
+
+    private void applyDarkTheme(View v) {
+        if (v instanceof CheckBox) {
+            ((CheckBox) v).setTextColor(0xFFE5E5E5);
+        } else if (v instanceof EditText) {
+            EditText et = (EditText) v;
+            et.setTextColor(0xFFFFFFFF);
+            et.setHintTextColor(0xFF64748B);
+            et.setBackground(roundedBox(0xFF050505, 0xFF262626, 10));
+            et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        } else if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                applyDarkTheme(vg.getChildAt(i));
+            }
+        }
     }
 
     private int dp(int value) {
