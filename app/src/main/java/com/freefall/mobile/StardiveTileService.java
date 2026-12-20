@@ -3,6 +3,7 @@ package com.freefall.mobile;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.provider.Settings;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
@@ -31,6 +32,12 @@ public class StardiveTileService extends TileService {
             }
             refreshTile();
         } else {
+            boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                    || Settings.canDrawOverlays(this);
+            if (!canOverlay) {
+                openMainActivity();
+                return;
+            }
             try {
                 Intent start = new Intent(this, OverlayService.class);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -40,13 +47,17 @@ public class StardiveTileService extends TileService {
                 }
                 refreshTile();
             } catch (Exception e) {
-                try {
-                    Intent open = new Intent(this, MainActivity.class);
-                    open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                    startActivityAndCollapse(open);
-                } catch (Exception ignored) {
-                }
+                openMainActivity();
             }
+        }
+    }
+
+    private void openMainActivity() {
+        try {
+            Intent open = new Intent(this, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            startActivityAndCollapse(open);
+        } catch (Exception ignored) {
         }
     }
 

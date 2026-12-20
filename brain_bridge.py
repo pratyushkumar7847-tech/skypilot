@@ -43,7 +43,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent
 ENV_PATH = ROOT / ".env"
-VERSION = "1.2.0"
+VERSION = "1.7.0"
 DEFAULT_URL = "http://127.0.0.1:8765"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -993,6 +993,96 @@ def repl(phone: Phone, brain: Brain, *, dry_run: bool, assume_yes: bool,
                 json_mode=json_mode)
 
 
+# v1.7.0: Strictly allowlisted Termux Dev Voice Runner (loopback 127.0.0.1:8766, shell=False).
+DEV_BRIDGE_HOST = "127.0.0.1"
+DEV_BRIDGE_PORT = 8766
+DEV_ALLOWLIST: Dict[str, List[str]] = {
+    "git_status": ["git", "status", "-sb"],
+    "git_diff_stat": ["git", "diff", "--stat"],
+    "git_log": ["git", "log", "-n", "5", "--oneline"],
+    "run_tests": ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"],
+    "disk_check": ["df", "-h", "."],
+}
+
+
+def execute_allowlisted_dev_command(command_key: str, cwd: Optional[Path] = None) -> Dict[str, Any]:
+    key = (command_key or "").strip().lower()
+    if key not in DEV_ALLOWLIST:
+        return {
+            "ok": False,
+            "command": key,
+            "exit_code": -1,
+            "output": "",
+            "error": f"Blocked: '{key}' is not in DEV_ALLOWLIST",
+        }
+    argv = list(DEV_ALLOWLIST[key])
+    work_dir = str(cwd) if cwd is not None else str(Path(__file__).resolve().parent)
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=work_dir,
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+        if len(combined) > 4000:
+            combined = combined[:4000] + "\n...[truncated]"
+        return {
+            "ok": proc.returncode == 0,
+            "command": key,
+            "exit_code": proc.returncode,
+            "output": combined,
+            "error": "" if proc.returncode == 0 else f"exit code {proc.returncode}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "command": key,
+            "exit_code": -1,
+            "output": "",
+            "error": str(exc),
+        }
+
+
+def run_dev_bridge_server(port: int = DEV_BRIDGE_PORT) -> int:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            if self.path != "/dev_exec":
+                self.send_response(404)
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw = self.rfile.read(min(length, 8192))
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+            except Exception:
+                body = {}
+            res = execute_allowlisted_dev_command(str(body.get("command", "")))
+            data = json.dumps(res).encode("utf-8")
+            self.send_response(200 if res.get("ok") else 400)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = ThreadingHTTPServer((DEV_BRIDGE_HOST, port), Handler)
+    print(f"Stardive v{VERSION} Dev Bridge listening on http://{DEV_BRIDGE_HOST}:{port}/dev_exec")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Stardive Termux brain bridge (instant + 3-tier failover)")
@@ -1008,11 +1098,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--voice-loop", action="store_true",
                         help="poll the phone bubble for queued voice commands")
     parser.add_argument("--version", action="store_true", help="print version and exit")
+    parser.add_argument("--dev-server", action="store_true", help="run loopback Termux dev bridge on 127.0.0.1:8766")
     args = parser.parse_args(argv)
 
     if args.version:
         print(f"stardive brain_bridge {VERSION}")
         return 0
+    if args.dev_server:
+        return run_dev_bridge_server()
 
     values = read_env_file()
     cfg = Config(values, url_override=args.url)

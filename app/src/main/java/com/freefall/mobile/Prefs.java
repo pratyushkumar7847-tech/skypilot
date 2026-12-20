@@ -17,6 +17,8 @@ public final class Prefs {
     private static final String KEY_LIVE_VOICE_MODE = "live_voice_mode";
     private static final String KEY_STREAMING_TTS = "streaming_tts";
     private static final String KEY_LIVE_VISION_CACHE = "live_vision_cache";
+    private static final String KEY_QUICK_WRITE = "quick_write_enabled";
+    private static final String KEY_COACH_MODE = "coach_mode";
 
     private Prefs() {
     }
@@ -161,6 +163,32 @@ public final class Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_LIVE_VISION_CACHE, enabled)
+                .apply();
+    }
+
+    /** Smart app-aware Quick Write (double Volume Up). Default ON. */
+    public static boolean isQuickWriteEnabled(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_QUICK_WRITE, true);
+    }
+
+    public static void setQuickWriteEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_QUICK_WRITE, enabled)
+                .apply();
+    }
+
+    /** Zero-Touch Live Voice Coach Mode (strict watch-only, touch blocked). Default OFF. */
+    public static boolean isCoachMode(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_COACH_MODE, false);
+    }
+
+    public static void setCoachMode(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_COACH_MODE, enabled)
                 .apply();
     }
 }

@@ -82,8 +82,8 @@ jobs:
               "action": "set_live_mode", "params": {"enabled": True}}
           assert android_mcp.instant_parse("live voice off") == {
               "action": "set_live_mode", "params": {"enabled": False}}
-          assert android_mcp.VERSION == "1.2.0"
-          assert brain_bridge.VERSION == "1.2.0"
+          assert android_mcp.VERSION == "1.7.0"
+          assert brain_bridge.VERSION == "1.7.0"
           assert android_mcp.SERVER_INFO["name"] == "stardive"
           print("python smoke tests passed")
           PY
@@ -171,7 +171,7 @@ jobs:
             find app/build/outputs/apk -type f -name '*.apk' 2>/dev/null || true
             exit 1
           fi
-          NAME="stardive-v1.2.0-$KIND.apk"
+          NAME="stardive-v1.7.0-$KIND.apk"
           cp "$SRC" "$NAME"
           echo "path=$NAME" >> "$GITHUB_OUTPUT"
           echo "kind=$KIND" >> "$GITHUB_OUTPUT"
@@ -179,7 +179,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: stardive-v1.2.0-${{ steps.apk.outputs.kind }}-apk
+          name: stardive-v1.7.0-${{ steps.apk.outputs.kind }}-apk
           path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
 
@@ -187,10 +187,10 @@ jobs:
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0
-          name: Stardive v1.2.0
+          tag_name: v1.7.0
+          name: Stardive v1.7.0
           body: |
-            Stardive v1.2.0 APK built by GitHub Actions.
+            Stardive v1.7.0 APK built by GitHub Actions.
 
             APK type: `${{ steps.apk.outputs.kind }}` (a signed release APK when Android keystore repository secrets are configured, otherwise a clean debug APK fallback).
 

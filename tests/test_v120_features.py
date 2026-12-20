@@ -450,17 +450,17 @@ class V120RegressionGuardTest(unittest.TestCase):
 
     def test_version_manifest_sections_and_xml(self):
         strings = read(MAIN / "res" / "values" / "strings.xml")
-        self.assertIn('<string name="app_version">v1.2.0</string>', strings)
+        self.assertIn('<string name="app_version">v1.7.0</string>', strings)
         manifest = read(MAIN / "AndroidManifest.xml")
-        self.assertIn('android:versionCode="14"', manifest)
-        self.assertIn('android:versionName="1.2.0"', manifest)
+        self.assertIn('android:versionCode="19"', manifest)
+        self.assertIn('android:versionName="1.7.0"', manifest)
         self.assertIn(".StardiveTileService", manifest)
         self.assertIn("BIND_QUICK_SETTINGS_TILE", manifest)
         self.assertNotIn(".SkyPilotTileService", manifest)
         self.assertNotIn("MEDIA_PROJECTION", manifest)
         gradle = read(ROOT / "app" / "build.gradle")
-        self.assertIn("versionCode 14", gradle)
-        self.assertIn('versionName "1.2.0"', gradle)
+        self.assertIn("versionCode 19", gradle)
+        self.assertIn('versionName "1.7.0"', gradle)
 
         main = read(JAVA / "MainActivity.java")
         for label in (

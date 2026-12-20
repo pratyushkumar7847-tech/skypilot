@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.provider.Settings;
 import android.widget.RemoteViews;
 
 /**
@@ -36,11 +37,19 @@ public class SkyPilotWidgetProvider extends AppWidgetProvider {
                 if (running) {
                     app.stopService(new Intent(app, OverlayService.class));
                 } else {
-                    Intent start = new Intent(app, OverlayService.class);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        app.startForegroundService(start);
+                    boolean canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                            || Settings.canDrawOverlays(app);
+                    if (!canOverlay) {
+                        Intent open = new Intent(app, MainActivity.class);
+                        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                        app.startActivity(open);
                     } else {
-                        app.startService(start);
+                        Intent start = new Intent(app, OverlayService.class);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            app.startForegroundService(start);
+                        } else {
+                            app.startService(start);
+                        }
                     }
                 }
             } catch (Exception ignored) {

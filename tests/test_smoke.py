@@ -489,15 +489,15 @@ class InstantCommandSmokeTest(unittest.TestCase):
         self.assertFalse(out["ok"])
 
     def test_version_120(self):
-        self.assertEqual(android_mcp.VERSION, "1.2.0")
-        self.assertEqual(brain_bridge.VERSION, "1.2.0")
+        self.assertEqual(android_mcp.VERSION, "1.7.0")
+        self.assertEqual(brain_bridge.VERSION, "1.7.0")
         self.assertEqual(android_mcp.SERVER_INFO["name"], "stardive")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, ".github", "workflows", "build_apk.yml"),
                   encoding="utf-8") as fh:
             workflow = fh.read()
-        self.assertIn("tag_name: v1.2.0", workflow)
-        self.assertIn("stardive-v1.2.0-", workflow)
+        self.assertIn("tag_name: v1.7.0", workflow)
+        self.assertIn("stardive-v1.7.0-", workflow)
         self.assertIn("ANDROID_KEYSTORE_BASE64", workflow)
         self.assertIn("assembleRelease", workflow)
         self.assertIn("assembleDebug", workflow)

@@ -94,7 +94,7 @@ import java.util.concurrent.TimeUnit;
 public class ScreenAgentService extends AccessibilityService {
     private static final String TAG = "StardiveAgent";
     public static final int PORT = 8765;
-    public static final String VERSION = "1.2.0";
+    public static final String VERSION = "1.3.0";
     public static final int MAX_PLAN_STEPS = 30;
     private static final int MAX_ELEMENTS = 120;
     private static final int MAX_SOM_MARKS = 60;
@@ -158,12 +158,17 @@ public class ScreenAgentService extends AccessibilityService {
             LiveScreenCache.attach(this);
         } catch (Throwable ignored) {
         }
+        CoachModeController.syncWithPrefs(this);
         startServer();
         Log.i(TAG, "accessibility service connected");
     }
 
     @Override
     public boolean onUnbind(android.content.Intent intent) {
+        try {
+            CoachModeController.getInstance(this).stop();
+        } catch (Throwable ignored) {
+        }
         try {
             LiveScreenCache.detach();
         } catch (Throwable ignored) {
@@ -178,6 +183,10 @@ public class ScreenAgentService extends AccessibilityService {
     @Override
     public void onDestroy() {
         NumberOverlay.hideNow();
+        try {
+            CoachModeController.getInstance(this).stop();
+        } catch (Throwable ignored) {
+        }
         try {
             LiveScreenCache.detach();
         } catch (Throwable ignored) {
@@ -210,6 +219,9 @@ public class ScreenAgentService extends AccessibilityService {
             if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                     || event.getEventType() == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
                 LiveScreenCache.onAccessibilityEvent(this, event);
+                if (Prefs.isCoachMode(this)) {
+                    CoachModeController.getInstance(this).onUiUpdate();
+                }
             }
         } catch (Exception ignored) {
         }
@@ -227,6 +239,12 @@ public class ScreenAgentService extends AccessibilityService {
 
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
+        if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP
+                && event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (QuickWriteController.getInstance(this).handleVolumeUpKey(this, event)) {
+                return true;
+            }
+        }
         if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN
                 && event.getAction() == KeyEvent.ACTION_DOWN) {
             long now = SystemClock.elapsedRealtime();
@@ -494,6 +512,8 @@ public class ScreenAgentService extends AccessibilityService {
         o.put("live_voice_mode", Prefs.isLiveVoiceMode(this));
         o.put("live_screen_cache", LiveScreenCache.isAttached());
         o.put("live_screen_hash", LiveScreenCache.getScreenHash());
+        o.put("coach_mode", Prefs.isCoachMode(this));
+        o.put("quick_write", Prefs.isQuickWriteEnabled(this));
         return o;
     }
 
@@ -556,6 +576,9 @@ public class ScreenAgentService extends AccessibilityService {
         }
         if (!ACTIONS.contains(action)) {
             return err("unknown action: " + action + " (allowed: " + ACTIONS + ")");
+        }
+        if (Prefs.isCoachMode(this) && isCoachBlockedAction(action)) {
+            return coachBlockedJson(action);
         }
         applyNormalizedCoordinateRequest(req, action);
 
@@ -701,6 +724,8 @@ public class ScreenAgentService extends AccessibilityService {
         String beforeSignature = isTapLikeAction(action) ? screenSignature() : null;
         JSONObject out;
         switch (action) {
+            case "batch_actions":
+                return handleBatchActions(req);
             case "read_screen":
                 return readScreen();
             case "screenshot": {
@@ -1017,6 +1042,102 @@ public class ScreenAgentService extends AccessibilityService {
         }
     }
 
+    /** Strict watch-only observation actions allowed while Coach Mode is ON. */
+    private static final Set<String> COACH_OBSERVE_ACTIONS = new HashSet<>(Arrays.asList(
+            "read_screen", "screenshot", "wait", "zoom_region", "update_plan",
+            "extract_web_elements", "show_numbers", "hide_numbers", "hand_to_user"));
+
+    /** True for every touch/gesture/click/type/navigation action blocked in Coach Mode. */
+    public static boolean isCoachBlockedAction(String action) {
+        return action == null || action.trim().isEmpty()
+                || !COACH_OBSERVE_ACTIONS.contains(action.trim());
+    }
+
+    private static JSONObject coachBlockedJson(String action) throws JSONException {
+        JSONObject o = err("coach mode is watch-only: " + action
+                + " blocked (zero touch/gesture/click/type actions)");
+        o.put("action", action);
+        o.put("blocked", true);
+        o.put("coach_blocked", true);
+        o.put("watch_only", true);
+        return o;
+    }
+
+    public static final int MAX_BATCH_STEPS = 5;
+    private static final long BATCH_SETTLE_MS = 160L;
+    private static final Set<String> BATCH_ALLOWED_ACTIONS = new HashSet<>(Arrays.asList(
+            "tap_id", "tap_text", "tap_xy", "human_tap", "type_text",
+            "press_enter", "submit_search", "scroll", "scroll_down", "scroll_up",
+            "back", "wait"));
+
+    private JSONObject handleBatchActions(JSONObject req) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("batch_actions");
+        }
+        JSONArray steps = req.optJSONArray("steps");
+        if (steps == null || steps.length() == 0) {
+            return err("batch_actions requires non-empty steps array");
+        }
+        if (steps.length() > MAX_BATCH_STEPS) {
+            return err("batch_actions capped at " + MAX_BATCH_STEPS + " steps");
+        }
+        boolean dryRun = req.optBoolean("dry_run", false);
+        boolean confirm = req.optBoolean("confirm", false);
+        JSONArray results = new JSONArray();
+        int completed = 0;
+        for (int i = 0; i < steps.length(); i++) {
+            JSONObject rawStep = steps.optJSONObject(i);
+            if (rawStep == null) {
+                continue;
+            }
+            String subAction = rawStep.optString("action", "").trim();
+            if (!BATCH_ALLOWED_ACTIONS.contains(subAction)) {
+                JSONObject out = err("batch_actions disallows step action: " + subAction);
+                out.put("action", "batch_actions");
+                out.put("completed_steps", completed);
+                out.put("total_steps", steps.length());
+                out.put("results", results);
+                return out;
+            }
+            JSONObject subReq = new JSONObject(rawStep.toString());
+            subReq.put("dry_run", dryRun);
+            subReq.put("confirm", confirm);
+            JSONObject subResp = handleCommand(subReq);
+            results.put(subResp);
+            if (subResp.optBoolean("needs_confirmation", false)
+                    || subResp.optBoolean("blocked", false)
+                    || subResp.optBoolean("hand_to_user", false)) {
+                subResp.put("batch_aborted_at", i);
+                subResp.put("completed_steps", completed);
+                subResp.put("total_steps", steps.length());
+                return subResp;
+            }
+            if (!subResp.optBoolean("ok", false)) {
+                JSONObject fail = err(subResp.optString("error", "batch step failed at #" + (i + 1)));
+                fail.put("action", "batch_actions");
+                fail.put("completed_steps", completed);
+                fail.put("total_steps", steps.length());
+                fail.put("failed_step", i);
+                fail.put("results", results);
+                return fail;
+            }
+            completed++;
+            if (i + 1 < steps.length()) {
+                try {
+                    Thread.sleep(BATCH_SETTLE_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        JSONObject out = ok("batch_actions");
+        out.put("completed_steps", completed);
+        out.put("total_steps", steps.length());
+        out.put("results", results);
+        return out;
+    }
+
     private static boolean isTapLikeAction(String action) {
         return "tap_text".equals(action) || "tap_id".equals(action)
                 || "tap_xy".equals(action) || "human_tap".equals(action)
@@ -1134,6 +1255,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doOpenAdFreeBrowser(JSONObject req) throws JSONException {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("open_adfree_browser");
+        }
         String url = req.optString("url", req.optString("uri", req.optString("text", ""))).trim();
         if (url.isEmpty()) {
             return err("open_adfree_browser requires a url");
@@ -1159,6 +1283,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doClickWebId(JSONObject req) throws JSONException {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("click_web_id");
+        }
         int id = req.optInt("id", req.optInt("number", -1));
         if (id <= 0) {
             String raw = req.optString("text", req.optString("target", "")).replaceAll("[^0-9]", "");
@@ -1178,6 +1305,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doTypeWebId(JSONObject req) throws JSONException {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("type_web_id");
+        }
         int id = req.optInt("id", req.optInt("number", -1));
         if (id <= 0) {
             String raw = req.optString("target", "").replaceAll("[^0-9]", "");
@@ -1220,6 +1350,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doOpenDeepLink(JSONObject req) throws JSONException {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("open_deep_link");
+        }
         String raw = req.optString("uri", req.optString("url", req.optString("text", ""))).trim();
         if (raw.isEmpty()) {
             return err("open_deep_link requires a uri");
@@ -1427,6 +1560,11 @@ public class ScreenAgentService extends AccessibilityService {
                 return "turn the flashlight " + (action.endsWith("on") ? "on" : "off");
             case "notifications":
                 return "open the notification shade";
+            case "batch_actions": {
+                JSONArray st = req.optJSONArray("steps");
+                int n = st == null ? 0 : st.length();
+                return "execute " + n + " batched actions";
+            }
             default:
                 return action;
         }
@@ -1980,6 +2118,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doTapText(String target, String label) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("tap_text");
+        }
         String wanted = target == null ? "" : target.trim();
         if (wanted.isEmpty()) {
             return err("tap_text requires text");
@@ -2045,6 +2186,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doTypeText(String text, String label) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("type_text");
+        }
         if (text == null || text.isEmpty()) {
             return err("type_text requires non-empty text");
         }
@@ -2093,6 +2237,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doTypeTextFocused(String text) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("type_text");
+        }
         return onMain(() -> {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) {
@@ -2193,6 +2340,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doOpenApp(String appName) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("open_app");
+        }
         String query = appName == null ? "" : appName.trim();
         if (query.isEmpty()) {
             return err("open_app requires an app name");
@@ -2361,6 +2511,9 @@ public class ScreenAgentService extends AccessibilityService {
 
     private JSONObject doSwipe(JSONObject req, String label, String mode,
                                boolean humanGesture) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson(humanGesture ? "human_swipe" : "swipe");
+        }
         if (!req.has("x1") || !req.has("y1") || !req.has("x2") || !req.has("y2")) {
             return err("swipe requires integer x1, y1, x2, y2");
         }
@@ -2395,6 +2548,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doScroll(boolean down, String label) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson(down ? "scroll_down" : "scroll_up");
+        }
         String action = down ? "scroll_down" : "scroll_up";
         JSONObject prep = onMain(() -> {
             AccessibilityNodeInfo root = getRootInActiveWindow();
@@ -2440,6 +2596,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doScrollUntilFound(String target, int step, int maxSteps) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson("scroll_until_found");
+        }
         String wanted = target == null ? "" : target.trim();
         if (wanted.isEmpty()) {
             return err("scroll_until_found requires text");
@@ -2647,6 +2806,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doGlobal(String action, int globalAction) {
+        if (Prefs.isCoachMode(this) && !"screenshot".equals(action)) {
+            return errorNow(action, "coach mode is watch-only: global navigation blocked");
+        }
         Boolean done = onMain(() -> performGlobalAction(globalAction), Boolean.FALSE);
         try {
             JSONObject out = ok(action);
@@ -2662,6 +2824,9 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private JSONObject doPressEnter(String requestedAction, String label) throws Exception {
+        if (Prefs.isCoachMode(this)) {
+            return coachBlockedJson(requestedAction);
+        }
         JSONObject prep = onMain(() -> {
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) {
@@ -2854,6 +3019,10 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private boolean dispatchTapBlocking(int x, int y, String label, String mode) {
+        if (Prefs.isCoachMode(this)) {
+            Log.i(TAG, "coach mode blocked tap gesture (watch-only)");
+            return false;
+        }
         PointerOverlay.showTap(this, x, y, label);
         final String gestureMode = HumanGestureEngine.normalizeMode(mode);
         final RectF safeBox = safeBoxAtPoint(x, y);
@@ -2946,6 +3115,10 @@ public class ScreenAgentService extends AccessibilityService {
     }
 
     private boolean dispatchLongPressBlocking(int x, int y, int durationMs, String label) {
+        if (Prefs.isCoachMode(this)) {
+            Log.i(TAG, "coach mode blocked long-press gesture (watch-only)");
+            return false;
+        }
         PointerOverlay.showTap(this, x, y, label);
         CountDownLatch latch = new CountDownLatch(1);
         final boolean[] ok = {false};
@@ -2994,6 +3167,10 @@ public class ScreenAgentService extends AccessibilityService {
 
     private boolean dispatchSwipeBlocking(int x1, int y1, int x2, int y2,
                                           int durationMs, String label, String mode) {
+        if (Prefs.isCoachMode(this)) {
+            Log.i(TAG, "coach mode blocked swipe gesture (watch-only)");
+            return false;
+        }
         PointerOverlay.showSwipe(this, x1, y1, x2, y2, label);
         final String gestureMode = HumanGestureEngine.normalizeMode(mode);
         CountDownLatch latch = new CountDownLatch(1);
@@ -3112,6 +3289,11 @@ public class ScreenAgentService extends AccessibilityService {
         final ScreenAgentService svc = instance;
         if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return "";
+        }
+        // Never block the Main Thread waiting on a screenshot callback that posts
+        // back to the Main Thread (guaranteed 4s ANR/deadlock). Return cached frame.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return LiveScreenCache.getLatestFrameBase64();
         }
         DisplayMetrics dm = svc.getResources().getDisplayMetrics();
         final int screenW = Math.max(1, dm.widthPixels);

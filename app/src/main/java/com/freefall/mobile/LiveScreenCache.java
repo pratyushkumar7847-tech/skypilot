@@ -127,6 +127,7 @@ public final class LiveScreenCache {
         frameBytes = new byte[0];
         lastCapturedHash = "";
         screenHash = "";
+        foregroundPackage = "";
     }
 
     public static boolean isAttached() {
@@ -394,6 +395,11 @@ public final class LiveScreenCache {
 
     public static long getLastFrameMs() {
         return lastFrameMs;
+    }
+
+    /** Foreground package last reported by AccessibilityEvent (UI updates). */
+    public static String getForegroundPackage() {
+        return foregroundPackage == null ? "" : foregroundPackage;
     }
 
     public static JSONArray getLiveElements() {

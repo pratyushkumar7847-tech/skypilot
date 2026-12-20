@@ -158,6 +158,8 @@ public final class NumberOverlay {
         lp.gravity = Gravity.TOP | Gravity.START;
         lp.x = 0;
         lp.y = 0;
+        // Android 12+ drops passthrough touches above 0.8f window opacity.
+        lp.alpha = 0.75f;
         try {
             windowManager.addView(created, lp);
             overlayView = created;

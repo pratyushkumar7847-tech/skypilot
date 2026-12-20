@@ -1,5 +1,6 @@
 package com.freefall.mobile;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -61,6 +62,7 @@ import java.util.Locale;
  */
 public class OverlayService extends Service {
     private static final String TAG = "StardiveOverlay";
+    public static final String ACTION_RUN_ROUTINE = "com.freefall.mobile.action.RUN_ROUTINE";
     private static final String CHANNEL_ID = "freefall_overlay";
     private static final int NOTIFICATION_ID = 1001;
     private static final int REQ_RECORD_AUDIO = 11;
@@ -196,6 +198,20 @@ public class OverlayService extends Service {
             stopListeningSession();
             return START_STICKY;
         }
+        if (intent != null && ACTION_RUN_ROUTINE.equals(intent.getAction())) {
+            String task = intent.getStringExtra(RoutineScheduler.EXTRA_ROUTINE_TASK);
+            if (task != null && !task.trim().isEmpty()) {
+                String lowerTask = task.toLowerCase(Locale.ROOT);
+                String spoken = lowerTask.contains("notification")
+                        ? "Routine: " + StardiveNotificationService.summarizeRecent(5)
+                        : "Routine reminder: " + task.trim();
+                toast(spoken);
+                if (voiceSpeaker != null && Prefs.isVoiceRepliesEnabled(this)) {
+                    voiceSpeaker.speak(spoken, null);
+                }
+            }
+            return START_STICKY;
+        }
         if (intent != null && ACTION_PREVIEW_STATE.equals(intent.getAction())) {
             String stateName = intent.getStringExtra(EXTRA_PILL_STATE);
             if (stateName != null) {
@@ -229,6 +245,10 @@ public class OverlayService extends Service {
     public void onDestroy() {
         abortActiveAgent();
         stopLiveAudioMode();
+        try {
+            CoachModeController.getInstance(this).stop();
+        } catch (Throwable ignored) {
+        }
         PointerOverlay.hideNow();
         confirmPending = false;
         pendingConfirmAction = null;
@@ -325,17 +345,37 @@ public class OverlayService extends Service {
     }
 
     private int foregroundTypes() {
-        return ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        boolean hasMic = Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        if (hasMic) {
+            return ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        }
+        if (Build.VERSION.SDK_INT >= 34) {
+            return ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        }
+        return 0;
     }
 
     private void startAsForeground() {
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                startForeground(NOTIFICATION_ID, notification, foregroundTypes());
-                return;
-            } catch (Exception e) {
-                Log.w(TAG, "typed startForeground failed, retrying safely", e);
+            int primaryType = foregroundTypes();
+            if (primaryType != 0) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification, primaryType);
+                    return;
+                } catch (Exception e) {
+                    Log.w(TAG, "primary typed startForeground failed, retrying with specialUse", e);
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startForeground(NOTIFICATION_ID, notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                    return;
+                } catch (Exception e) {
+                    Log.e(TAG, "specialUse startForeground failed", e);
+                }
             }
         }
         try {
@@ -426,6 +466,22 @@ public class OverlayService extends Service {
         }
     }
 
+    /**
+     * v1.3.0 Quick Write: show a brief "Listening..." / "Writing..." status on
+     * the collapsed 132dp x 32dp Stardive status-bar pill. Pass empty to restore.
+     */
+    public static void setQuickWritePillStatus(final String status) {
+        final OverlayService svc = activeInstance;
+        if (svc == null || svc.mainHandler == null) {
+            return;
+        }
+        svc.mainHandler.post(() -> {
+            if (svc.pill != null) {
+                svc.pill.setDraftStatus(status);
+            }
+        });
+    }
+
     private void toggleMicMuteFromPill() {
         micMutedByPill = !micMutedByPill;
         if (pill != null) {
@@ -474,6 +530,11 @@ public class OverlayService extends Service {
     private void emergencyStopAllOverlays() {
         abortActiveAgent();
         stopLiveAudioMode();
+        Prefs.setCoachMode(this, false);
+        try {
+            CoachModeController.getInstance(this).stop();
+        } catch (Throwable ignored) {
+        }
         micPinnedOn = false;
         sessionActive = false;
         continuousListening = false;
@@ -483,6 +544,7 @@ public class OverlayService extends Service {
         dictationMode = false;
         if (pill != null) {
             pill.setWaveActive(false);
+            pill.setDraftStatus("");
         }
         speechSequence++;
         if (voiceSpeaker != null) {
@@ -1407,6 +1469,266 @@ public class OverlayService extends Service {
                 continueAfterTurn(RESTART_BACKOFF_MS);
                 return true;
             }
+            if ("pin_visual_memory".equals(action)) {
+                final String note = params.optString("note", "");
+                setPillState(StatusBarIslandOverlay.State.THINKING);
+                new Thread(() -> {
+                    String img = ScreenAgentService.takeScreenshot();
+                    if (img == null || img.isEmpty()) {
+                        img = LiveScreenCache.getLatestFrameBase64();
+                    }
+                    String pkg = LiveScreenCache.getForegroundPackage();
+                    final boolean ok = VisualMemoryStore.pin(OverlayService.this, img, note, pkg);
+                    mainHandler.post(() -> {
+                        if (ok) {
+                            ChatStore.logAction(OverlayService.this, "Pinned UI visual memory");
+                            toast("UI yaad rakh liya! Ab kisi bhi editor me boliye: uska code daal do");
+                            setPillState(StatusBarIslandOverlay.State.DONE);
+                        } else {
+                            toast("UI capture fail hua — Accessibility check karein");
+                            setPillState(StatusBarIslandOverlay.State.ERROR);
+                        }
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                    });
+                }, "stardive-pin-ui").start();
+                return true;
+            }
+            if ("clear_visual_memory".equals(action)) {
+                VisualMemoryStore.clear(this);
+                ChatStore.logAction(this, "Cleared UI visual memory");
+                toast("Visual memory clear ho gaya");
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("save_flow".equals(action)) {
+                String name = params.optString("name", "");
+                boolean saved = FlowRecorder.saveLastFlow(this, name);
+                toast(saved ? "Flow saved (0-LLM replay ready): " + name
+                        : "Save karne ke liye koi recent flow nahi hai");
+                setPillState(saved ? StatusBarIslandOverlay.State.DONE : StatusBarIslandOverlay.State.ERROR);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("delete_flow".equals(action)) {
+                String name = params.optString("name", "");
+                boolean deleted = FlowRecorder.deleteFlow(this, name);
+                toast(deleted ? "Flow deleted: " + name : "Flow nahi mila: " + name);
+                setPillState(deleted ? StatusBarIslandOverlay.State.DONE : StatusBarIslandOverlay.State.ERROR);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("list_flows".equals(action)) {
+                List<String> names = FlowRecorder.listFlowNames(this);
+                toast(names.isEmpty() ? "Koi saved flow nahi hai" : "Flows: " + String.join(", ", names));
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("remember_rule".equals(action)) {
+                String pkg = LiveScreenCache.getForegroundPackage();
+                String rule = params.optString("rule", "");
+                boolean ok = AppMemoryStore.addRule(this, pkg, rule);
+                toast(ok ? "Rule saved for " + pkg : "Rule save nahi ho paya");
+                setPillState(ok ? StatusBarIslandOverlay.State.DONE : StatusBarIslandOverlay.State.ERROR);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("list_rules".equals(action)) {
+                String pkg = LiveScreenCache.getForegroundPackage();
+                List<String> rules = AppMemoryStore.rulesForPackage(this, pkg);
+                toast(rules.isEmpty() ? "Is app ke liye koi saved rule nahi hai"
+                        : "Rules (" + rules.size() + "): " + String.join("; ", rules));
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("clear_rules".equals(action)) {
+                String pkg = LiveScreenCache.getForegroundPackage();
+                boolean cleared = AppMemoryStore.clearPackage(this, pkg);
+                toast(cleared ? "App rules cleared" : "Is app me koi rule nahi tha");
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("read_notifications".equals(action)) {
+                if (!StardiveNotificationService.isListenerEnabled(this)) {
+                    toast("Pehle MainActivity Section 5 me Notification Brain ON karein");
+                    setPillState(StatusBarIslandOverlay.State.ERROR);
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                    return true;
+                }
+                String summary = StardiveNotificationService.summarizeRecent(5);
+                ChatStore.logReply(this, summary);
+                toast(summary);
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                if (voiceSpeaker != null && Prefs.isVoiceRepliesEnabled(this)) {
+                    voiceSpeaker.speak(summary, () -> continueAfterTurn(RESTART_BACKOFF_MS));
+                } else {
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                }
+                return true;
+            }
+            if ("clear_notifications_memory".equals(action)) {
+                StardiveNotificationService.clear();
+                toast("Notification memory cleared");
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("schedule_routine".equals(action)) {
+                int hour = params.optInt("hour", -1);
+                int minute = params.optInt("minute", 0);
+                String task = params.optString("task", "");
+                boolean ok = RoutineScheduler.scheduleDaily(this, hour, minute, task);
+                toast(ok ? String.format(Locale.ROOT, "Daily routine set: %02d:%02d - %s", hour, minute, task)
+                        : "Routine set nahi ho paya");
+                setPillState(ok ? StatusBarIslandOverlay.State.DONE : StatusBarIslandOverlay.State.ERROR);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("list_routines".equals(action)) {
+                List<String> items = RoutineScheduler.listLabels(this);
+                toast(items.isEmpty() ? "Koi scheduled routine nahi hai"
+                        : "Routines: " + String.join(" | ", items));
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("clear_routines".equals(action)) {
+                RoutineScheduler.clearAll(this);
+                toast("Saare scheduled routines clear ho gaye");
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("pin_visual_slot".equals(action)) {
+                final String slot = params.optString("slot", VisualMemoryStore.DEFAULT_SLOT);
+                setPillState(StatusBarIslandOverlay.State.THINKING);
+                new Thread(() -> {
+                    String img = ScreenAgentService.takeScreenshot();
+                    if (img == null || img.isEmpty()) {
+                        img = LiveScreenCache.getLatestFrameBase64();
+                    }
+                    final boolean ok = VisualMemoryStore.pinSlot(
+                            OverlayService.this, slot, img, "", LiveScreenCache.getForegroundPackage());
+                    mainHandler.post(() -> {
+                        toast(ok ? "UI pinned in " + VisualMemoryStore.normalizeSlot(slot)
+                                : "UI capture fail hua");
+                        setPillState(ok ? StatusBarIslandOverlay.State.DONE : StatusBarIslandOverlay.State.ERROR);
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                    });
+                }, "stardive-pin-slot").start();
+                return true;
+            }
+            if ("list_visual_slots".equals(action)) {
+                List<String> slots = VisualMemoryStore.listSlots(this);
+                toast(slots.isEmpty() ? "Koi UI slot pinned nahi hai"
+                        : "UI Slots: " + String.join(" | ", slots));
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("inject_slot_code".equals(action)) {
+                final String slot = params.optString("slot", VisualMemoryStore.DEFAULT_SLOT);
+                final String extraPrompt = params.optString("prompt", "");
+                setPillState(StatusBarIslandOverlay.State.THINKING);
+                toast("Generating code from " + slot + "...");
+                new Thread(() -> {
+                    final CodeInjector.Result res = CodeInjector.generateAndInjectFromSlot(
+                            OverlayService.this, extraPrompt, slot);
+                    mainHandler.post(() -> {
+                        if (res.ok) {
+                            ChatStore.logAction(OverlayService.this,
+                                    "Injected code from " + slot + " (" + res.tier + ")");
+                            toast(CodeInjector.TIER_CLIPBOARD.equals(res.tier)
+                                    ? "Code Ready (Paste) from " + slot
+                                    : res.statusLabel);
+                            setPillState(StatusBarIslandOverlay.State.DONE);
+                        } else {
+                            toast(res.error.isEmpty() ? "Slot code inject fail hua" : res.error);
+                            setPillState(StatusBarIslandOverlay.State.ERROR);
+                        }
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                    });
+                }, "stardive-slot-code").start();
+                return true;
+            }
+            if ("dev_command".equals(action)) {
+                final String cmdKey = params.optString("command", "");
+                setPillState(StatusBarIslandOverlay.State.THINKING);
+                toast("Termux dev: " + cmdKey + "...");
+                new Thread(() -> {
+                    final TermuxDevRunner.DevResult res = TermuxDevRunner.runAllowlisted(cmdKey);
+                    mainHandler.post(() -> {
+                        String msg = res.ok
+                                ? (res.output.isEmpty() ? (cmdKey + " OK") : res.output)
+                                : res.error;
+                        if (msg.length() > 160) {
+                            msg = msg.substring(0, 160) + "...";
+                        }
+                        ChatStore.logAction(OverlayService.this, "Dev " + cmdKey + ": " + msg);
+                        toast(msg);
+                        setPillState(res.ok ? StatusBarIslandOverlay.State.DONE : StatusBarIslandOverlay.State.ERROR);
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                    });
+                }, "stardive-dev-cmd").start();
+                return true;
+            }
+            if ("run_flow".equals(action)) {
+                final String name = params.optString("name", "");
+                setPillState(StatusBarIslandOverlay.State.THINKING);
+                toast("0-LLM Replay: " + name);
+                new Thread(() -> {
+                    final FlowRecorder.ReplayResult res = FlowRecorder.replayFlow(
+                            OverlayService.this, name);
+                    mainHandler.post(() -> {
+                        if (res.ok) {
+                            ChatStore.logAction(OverlayService.this,
+                                    "Replayed flow '" + res.flowName + "' (" + res.completedSteps + " steps, 0 LLM calls)");
+                            toast("Flow done (" + res.completedSteps + " steps, 0 AI calls)");
+                            setPillState(StatusBarIslandOverlay.State.DONE);
+                            continueAfterTurn(RESTART_BACKOFF_MS);
+                        } else if (res.diverged && !res.repairGoal.isEmpty()) {
+                            ChatStore.logAction(OverlayService.this,
+                                    "Flow '" + res.flowName + "' diverged at step "
+                                            + (res.completedSteps + 1) + " -> AI Auto-Repair");
+                            toast("UI badal gaya — AI auto-repair kar raha hai...");
+                            startAgent(res.repairGoal);
+                        } else {
+                            toast(res.error.isEmpty() ? "Flow failed" : res.error);
+                            setPillState(StatusBarIslandOverlay.State.ERROR);
+                            continueAfterTurn(RESTART_BACKOFF_MS);
+                        }
+                    });
+                }, "stardive-flow-replay").start();
+                return true;
+            }
+            if ("inject_code".equals(action)) {
+                final String codePrompt = params.optString("prompt", "");
+                final boolean usePinned = params.optBoolean("use_pinned_ui", false);
+                setPillState(StatusBarIslandOverlay.State.THINKING);
+                toast(usePinned ? "Pinned UI se code bana raha hoon..." : "Code bana raha hoon...");
+                new Thread(() -> {
+                    final CodeInjector.Result res = CodeInjector.generateAndInject(
+                            OverlayService.this, codePrompt, usePinned);
+                    mainHandler.post(() -> {
+                        if (res.ok) {
+                            ChatStore.logAction(OverlayService.this,
+                                    "Code injected (" + res.tier + "): " + res.statusLabel);
+                            toast(CodeInjector.TIER_CLIPBOARD.equals(res.tier)
+                                    ? "Code Ready (Paste) — clipboard me copy ho gaya"
+                                    : res.statusLabel);
+                            setPillState(StatusBarIslandOverlay.State.DONE);
+                        } else {
+                            toast(res.error.isEmpty() ? "Code inject nahi ho paya" : res.error);
+                            setPillState(StatusBarIslandOverlay.State.ERROR);
+                        }
+                        continueAfterTurn(RESTART_BACKOFF_MS);
+                    });
+                }, "stardive-code-inject").start();
+                return true;
+            }
             if ("set_live_mode".equals(action)) {
                 boolean on = params.optBoolean("enabled", true);
                 Prefs.setLiveVoiceMode(this, on);
@@ -1426,6 +1748,32 @@ public class OverlayService extends Service {
                     }
                 }
                 toast(on ? "Live voice mode ON" : "Live voice mode OFF");
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("set_quick_write".equals(action)) {
+                boolean on = params.optBoolean("enabled", true);
+                Prefs.setQuickWriteEnabled(this, on);
+                toast(on ? "Quick Write ON - double Volume Up in a text field"
+                        : "Quick Write OFF");
+                setPillState(StatusBarIslandOverlay.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("set_coach_mode".equals(action)) {
+                boolean on = params.optBoolean("enabled", true);
+                Prefs.setCoachMode(this, on);
+                if (on) {
+                    abortActiveAgent();
+                    PointerOverlay.hideNow();
+                    NumberOverlay.hideNow();
+                    CoachModeController.getInstance(this).start();
+                } else {
+                    CoachModeController.getInstance(this).stop();
+                }
+                toast(on ? "Coach mode ON - watch-only, touch blocked"
+                        : "Coach mode OFF");
                 setPillState(StatusBarIslandOverlay.State.DONE);
                 continueAfterTurn(RESTART_BACKOFF_MS);
                 return true;
@@ -2147,6 +2495,18 @@ public class OverlayService extends Service {
                     }
 
                     @Override
+                    public void onTranscript(final String role, final String text) {
+                        if (text == null || text.trim().isEmpty()) {
+                            return;
+                        }
+                        if ("user".equals(role)) {
+                            ChatStore.logUser(OverlayService.this, text.trim());
+                        } else {
+                            ChatStore.logReply(OverlayService.this, text.trim());
+                        }
+                    }
+
+                    @Override
                     public void onError(final String error) {
                         mainHandler.post(() -> {
                             if (liveAudioClient != clientRef[0]) {
@@ -2211,6 +2571,40 @@ public class OverlayService extends Service {
                 } else if ("open_adfree_browser".equals(name)) {
                     req.put("action", "open_adfree_browser");
                     req.put("url", args.optString("url", ""));
+                } else if ("pin_visual_memory".equals(name)) {
+                    String img = ScreenAgentService.takeScreenshot();
+                    if (img == null || img.isEmpty()) {
+                        img = LiveScreenCache.getLatestFrameBase64();
+                    }
+                    boolean ok = VisualMemoryStore.pin(OverlayService.this, img,
+                            args.optString("note", ""), LiveScreenCache.getForegroundPackage());
+                    result.put("ok", ok);
+                    result.put("action", "pin_visual_memory");
+                    if (!ok) {
+                        result.put("error", "Could not capture screen");
+                    }
+                    callback.onResult(result);
+                    return;
+                } else if ("clear_visual_memory".equals(name)) {
+                    VisualMemoryStore.clear(OverlayService.this);
+                    result.put("ok", true);
+                    result.put("action", "clear_visual_memory");
+                    callback.onResult(result);
+                    return;
+                } else if ("inject_code".equals(name)) {
+                    CodeInjector.Result res = CodeInjector.generateAndInject(
+                            OverlayService.this,
+                            args.optString("prompt", ""),
+                            args.optBoolean("use_pinned_ui", false));
+                    result.put("ok", res.ok);
+                    result.put("action", "inject_code");
+                    result.put("tier", res.tier);
+                    result.put("status", res.statusLabel);
+                    if (!res.ok) {
+                        result.put("error", res.error);
+                    }
+                    callback.onResult(result);
+                    return;
                 } else {
                     result.put("ok", false);
                     result.put("error", "unknown tool: " + name);
@@ -2338,18 +2732,6 @@ public class OverlayService extends Service {
         if (voiceReplies) {
             sessionRef[0] = voiceSpeaker.startStreaming(finishStreaming);
         }
-        String cachedImage = "";
-        try {
-            if (GeminiClient.needsVisualContext(goal)) {
-                cachedImage = ScreenAgentService.takeScreenshot();
-                if (cachedImage == null) {
-                    cachedImage = "";
-                }
-            }
-        } catch (Exception ignored) {
-            cachedImage = "";
-        }
-        final String imageBase64 = cachedImage;
         final FastVadStreamingVoice.StreamingTtsBuffer ttsBuffer =
                 new FastVadStreamingVoice.StreamingTtsBuffer();
         final StringBuilder full = new StringBuilder();
@@ -2357,6 +2739,17 @@ public class OverlayService extends Service {
         new Thread(() -> {
             String streamError = null;
             try {
+                String imageBase64 = "";
+                try {
+                    if (GeminiClient.needsVisualContext(goal)) {
+                        imageBase64 = ScreenAgentService.takeScreenshot();
+                        if (imageBase64 == null) {
+                            imageBase64 = "";
+                        }
+                    }
+                } catch (Exception ignored) {
+                    imageBase64 = "";
+                }
                 String systemPrompt = "You are Stardive, a helpful Android voice assistant. "
                         + "Reply briefly and naturally in Hindi/Hinglish/English in one or two "
                         + "short sentences. Never output JSON, markdown, or code fences.";

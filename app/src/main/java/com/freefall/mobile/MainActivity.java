@@ -33,7 +33,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Stardive v1.2.0 setup screen.
+ * Stardive v1.3.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the status-bar pill overlay.
@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v1.2.0 \u2022 Instant voice + 0ms live screen vision + human gestures\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v1.7.0 \u2022 Dev Workstation, 3-Slot Visual Memory, Speed Monster & Routines\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -486,7 +486,133 @@ public class MainActivity extends Activity {
         v12Hint.setPadding(dp(2), 0, dp(2), dp(8));
         root.addView(v12Hint);
 
+        // ---- v1.3.0 controls appended cleanly to Section 5 ----
+        TextView v13Label = new TextView(this);
+        v13Label.setText("v1.3.0: Smart App-Aware Quick Write & Zero-Touch Live Voice Coach");
+        v13Label.setTextSize(14);
+        v13Label.setTextColor(0xFF0F172A);
+        v13Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        v13Label.setPadding(0, dp(8), 0, dp(6));
+        root.addView(v13Label);
+
+        CheckBox quickWriteToggle = new CheckBox(this);
+        quickWriteToggle.setText("Quick Write (double Volume Up in any text field)");
+        quickWriteToggle.setTextSize(14);
+        quickWriteToggle.setChecked(Prefs.isQuickWriteEnabled(this));
+        quickWriteToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            Prefs.setQuickWriteEnabled(MainActivity.this, isChecked);
+            toast(isChecked ? "Quick Write ON - double Volume Up in a text field"
+                    : "Quick Write OFF");
+        });
+        root.addView(quickWriteToggle);
+
+        CheckBox coachModeToggle = new CheckBox(this);
+        coachModeToggle.setText("Coach Mode (watch-only live voice coach, touch blocked)");
+        coachModeToggle.setTextSize(14);
+        coachModeToggle.setChecked(Prefs.isCoachMode(this));
+        coachModeToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            Prefs.setCoachMode(MainActivity.this, isChecked);
+            CoachModeController.syncWithPrefs(MainActivity.this);
+            toast(isChecked ? "Coach mode ON - watch-only, touch blocked"
+                    : "Coach mode OFF");
+        });
+        root.addView(coachModeToggle);
+
+        TextView v13Hint = new TextView(this);
+        v13Hint.setText("Quick Write: double-press Volume Up within 600ms while a normal EditText is focused. "
+                + "WhatsApp, WhatsApp Business, Instagram, Telegram and Snapchat use direct casual dictation; "
+                + "Gmail, Email, LinkedIn, Docs, Chrome and other apps read visible screen context and draft "
+                + "a polished reply through your BYOK provider. Stardive NEVER presses Send/Enter/click; it only "
+                + "inserts text with ACTION_SET_TEXT so you review and tap Send manually. Password, OTP and "
+                + "banking/UPI apps/fields are hard-blocked. Coach Mode is strictly watch-only: LiveScreenCache "
+                + "frames/UI updates produce ultra-short spoken callouts (minimap/zone/HP/study cues) while ALL "
+                + "touch, gesture, click and type actions are hard-blocked. Voice: \"quick write on/off\", "
+                + "\"coach mode on/off\". Emergency kill switch: 3x Volume Down.");
+        v13Hint.setTextSize(13);
+        v13Hint.setTextColor(0xFF64748B);
+        v13Hint.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(v13Hint);
+
+        // ---- v1.6.0 live controls appended cleanly to Section 5 ----
+        TextView v16Label = new TextView(this);
+        v16Label.setText("v1.6.0: Notification Brain, Per-App Rules, Flows & Routines");
+        v16Label.setTextSize(13);
+        v16Label.setTextColor(0xFF0F172A);
+        v16Label.setPadding(dp(2), dp(8), dp(2), dp(4));
+        root.addView(v16Label);
+
+        Button notifBrainBtn = new Button(this);
+        boolean notifOn = StardiveNotificationService.isListenerEnabled(this);
+        notifBrainBtn.setText(notifOn
+                ? "Notification Brain: ON (Read-Only, OTP/Bank blocked)"
+                : "Enable Notification Brain (Read-Only)");
+        notifBrainBtn.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            } catch (Exception e) {
+                toast("Notification listener settings unavailable");
+            }
+        });
+        root.addView(notifBrainBtn);
+
+        Button inspectBrainBtn = new Button(this);
+        inspectBrainBtn.setText("View Saved Flows, App Rules & Routines");
+        inspectBrainBtn.setOnClickListener(v -> showBrainDashboardDialog());
+        root.addView(inspectBrainBtn);
+
+        Button devCheckBtn = new Button(this);
+        devCheckBtn.setText("v1.7.0: Run Termux Dev Check (git status)");
+        devCheckBtn.setOnClickListener(v -> runTermuxDevCheckDialog());
+        root.addView(devCheckBtn);
+
         return scroll;
+    }
+
+    private void showBrainDashboardDialog() {
+        List<String> slots = VisualMemoryStore.listSlots(this);
+        List<String> flows = FlowRecorder.listFlowNames(this);
+        List<String> routines = RoutineScheduler.listLabels(this);
+        String rulesSummary = AppMemoryStore.summaryAll(this);
+        boolean notifOn = StardiveNotificationService.isListenerEnabled(this);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Notification Brain: ").append(notifOn ? "ON" : "OFF")
+                .append(" (buffered: ").append(StardiveNotificationService.getRecentCount()).append(")\n\n");
+        sb.append("3-Slot Visual Memory (").append(slots.size()).append("/").append(VisualMemoryStore.MAX_SLOTS).append("):\n")
+                .append(slots.isEmpty() ? "  Empty (say: is UI ko slot 1 me yaad rakh lo)" : "  " + String.join("\n  ", slots))
+                .append("\n\n");
+        sb.append("Saved 0-LLM Flows (").append(flows.size()).append("):\n")
+                .append(flows.isEmpty() ? "  None yet (say: save flow <name>)" : "  " + String.join(", ", flows))
+                .append("\n\n");
+        sb.append("Scheduled Daily Routines (").append(routines.size()).append("):\n")
+                .append(routines.isEmpty() ? "  None yet (say: roz 07:00 baje <task>)" : "  " + String.join("\n  ", routines))
+                .append("\n\n");
+        sb.append("Per-App Learned Rules:\n").append(rulesSummary);
+        new AlertDialog.Builder(this)
+                .setTitle("Stardive v1.6.0 Brain & Routines")
+                .setMessage(sb.toString())
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Clear Routines", (d, w) -> {
+                    RoutineScheduler.clearAll(this);
+                    toast("Routines cleared");
+                })
+                .show();
+    }
+
+    private void runTermuxDevCheckDialog() {
+        toast("Checking Termux dev bridge (127.0.0.1:8766)...");
+        new Thread(() -> {
+            final TermuxDevRunner.DevResult res = TermuxDevRunner.runAllowlisted("git_status");
+            runOnUiThread(() -> {
+                String body = res.ok
+                        ? (res.output.isEmpty() ? "Working tree clean (exit 0)." : res.output)
+                        : res.error;
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle(res.ok ? "Termux Dev: git status" : "Termux Dev Bridge")
+                        .setMessage(body)
+                        .setPositiveButton("OK", null)
+                        .show();
+            });
+        }, "stardive-dev-check").start();
     }
 
     private void selectProviderPreset(String presetId) {

@@ -48,7 +48,7 @@ public final class AgentRunner {
             "submit_search", "wait", "read_screen", "screenshot", "volume_up", "volume_down",
             "mute", "flashlight_on", "flashlight_off", "update_plan", "zoom_region",
             "open_deep_link", "hand_to_user", "open_adfree_browser",
-            "extract_web_elements", "click_web_id", "type_web_id"));
+            "extract_web_elements", "click_web_id", "type_web_id", "batch_actions"));
 
     public interface ConfirmationCallback {
         void onResult(boolean confirmed);
@@ -165,6 +165,9 @@ public final class AgentRunner {
             } catch (Exception ignored) {
             }
         }
+        if (!target.isEmpty()) {
+            AppMemoryStore.recordCorrection(context, LiveScreenCache.getForegroundPackage(), target);
+        }
         correctionTarget = target;
         correctionPending = true;
     }
@@ -174,10 +177,12 @@ public final class AgentRunner {
     }
 
     private void runLoop() {
+        FlowRecorder.startRun(goal);
         JSONArray stepHistory = new JSONArray();
         String lastReply = "";
         String visualContext = "";
         int zoomRetries = 0;
+        int consecutiveStalls = 0;
         for (int step = 1; step <= MAX_STEPS; step++) {
             if (aborted.get()) {
                 notifyAborted();
@@ -212,13 +217,13 @@ public final class AgentRunner {
                 }
             });
 
-            boolean needVisual = step == 1
-                    || GeminiClient.needsVisualContext(goal)
-                    || GeminiClient.needsVisualContext(visualContext);
+            boolean needVisual = VisionEscalator.shouldEscalateVision(
+                    goal, visualContext, LiveScreenCache.getLiveElements(),
+                    step, consecutiveStalls, !pendingZoomImage.isEmpty());
             JSONObject decision;
             try {
                 decision = GeminiClient.planStep(context, goal, stepHistory, step - 1,
-                        needVisual || !pendingZoomImage.isEmpty(), pendingZoomImage);
+                        needVisual, pendingZoomImage);
                 pendingZoomImage = "";
             } catch (Exception e) {
                 if (aborted.get()) {
@@ -328,6 +333,11 @@ public final class AgentRunner {
                     appendHistory(stepHistory, "Step " + step + ": "
                             + description + " -> " + result.summary);
                 } catch (Exception ignored) {
+                }
+                if (!result.ok || result.summary.contains("TAP_HAD_NO_EFFECT")) {
+                    consecutiveStalls++;
+                } else {
+                    consecutiveStalls = 0;
                 }
                 visualContext = stepAction + " " + result.contextHint
                         + (result.summary.contains("TAP_HAD_NO_EFFECT")
@@ -518,6 +528,7 @@ public final class AgentRunner {
         if (resp.optBoolean("dry_run", false)) {
             summary = "dry-run would " + resp.optString("would_run", action);
         } else if (ok) {
+            FlowRecorder.recordStep(goal, req, resp);
             summary = "ok" + detailSuffix(resp);
             if (resp.optBoolean("tap_had_no_effect", false)) {
                 summary = summary + " [TAP_HAD_NO_EFFECT]";
@@ -740,6 +751,14 @@ public final class AgentRunner {
             }
             if (!url.isEmpty()) {
                 req.put("url", url);
+            }
+        } else if ("batch_actions".equals(action)) {
+            JSONArray steps = params != null ? params.optJSONArray("steps") : null;
+            if (steps == null) {
+                steps = decision.optJSONArray("steps");
+            }
+            if (steps != null) {
+                req.put("steps", steps);
             }
         } else if ("extract_web_elements".equals(action)) {
             req.put("action", "extract_web_elements");

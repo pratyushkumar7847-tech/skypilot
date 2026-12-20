@@ -195,6 +195,113 @@ public final class InstantCommands {
             "^(?:(?:turn\\s+off|stop|disable)\\s+(?:the\\s+)?" + LIVE_WORDS + "(?:\\s+karo)?|"
                     + LIVE_WORDS + "\\s+(?:off|disable|band(?:\\s+karo)?|stop(?:\\s+karo)?))$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    // v1.3.0: Quick Write and Zero-Touch Live Voice Coach Mode toggles.
+    private static final String QUICK_WRITE_WORDS =
+            "(?:quick\\s*write|quickwrite|quick\\s+likho)(?:\\s+mode)?";
+    private static final Pattern QUICK_WRITE_ON = Pattern.compile(
+            "^(?:(?:turn\\s+on|enable|start)\\s+(?:the\\s+)?" + QUICK_WRITE_WORDS + "(?:\\s+karo)?|"
+                    + QUICK_WRITE_WORDS + "\\s+(?:on|enable|chalu(?:\\s+karo)?|start(?:\\s+karo)?))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern QUICK_WRITE_OFF = Pattern.compile(
+            "^(?:(?:turn\\s+off|disable|stop)\\s+(?:the\\s+)?" + QUICK_WRITE_WORDS + "(?:\\s+karo)?|"
+                    + QUICK_WRITE_WORDS + "\\s+(?:off|disable|band(?:\\s+karo)?|stop(?:\\s+karo)?))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final String COACH_WORDS =
+            "(?:(?:live\\s+|voice\\s+)?coach(?:\\s+mode)?)";
+    private static final Pattern COACH_MODE_ON = Pattern.compile(
+            "^(?:(?:turn\\s+on|enable|start)\\s+(?:the\\s+)?" + COACH_WORDS + "(?:\\s+karo)?|"
+                    + COACH_WORDS + "\\s+(?:on|enable|chalu(?:\\s+karo)?|start(?:\\s+karo)?))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern COACH_MODE_OFF = Pattern.compile(
+            "^(?:(?:turn\\s+off|disable|stop)\\s+(?:the\\s+)?" + COACH_WORDS + "(?:\\s+karo)?|"
+                    + COACH_WORDS + "\\s+(?:off|disable|band(?:\\s+karo)?|stop(?:\\s+karo)?))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    // v1.4.0: Cross-App Visual Memory & Universal Code Injection voice commands.
+    private static final Pattern PIN_VISUAL_MEMORY = Pattern.compile(
+            "^(?:is\s+(?:ui|screen|design)\s+ko\s+yaad\s+rakh(?:\s+lo|\s+le|\s+lena)?|"
+                    + "(?:remember|pin|save)\s+(?:this\s+)?(?:ui|screen|design))(?:\s+(.+))?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern CLEAR_VISUAL_MEMORY = Pattern.compile(
+            "^(?:(?:clear|forget|reset)\s+(?:visual\s+memory|pinned\s+(?:ui|screen))|"
+                    + "(?:ui\s+memory\s+clear|is\s+ui\s+ko\s+bhool\s+jao)(?:\s+karo)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern INJECT_PINNED_CODE = Pattern.compile(
+            "^(?:(?:jo\s+(?:ui|screen|design)\s+dekha\s+tha|pinned\s+(?:ui|screen)|saved\s+(?:ui|screen))\s+"
+                    + "(?:uska\s+|ka\s+)?code\s+(?:daal|dal|paste|likh|inject)(?:\s+do|\s+karo)?|"
+                    + "(?:inject|paste)\s+(?:pinned\s+)?ui\s+code)(?:\s+(.+))?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern INJECT_PROMPT_CODE = Pattern.compile(
+            "^(?:(.+?)\s+ka\s+code\s+(?:daal|dal|paste|likh|inject)(?:\s+do|\s+karo)?|"
+                    + "(?:inject|paste)\s+code\s+(?:for\s+)?(.+))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    // v1.5.0: Zero-LLM Action Flow Replay voice commands.
+    private static final Pattern SAVE_FLOW = Pattern.compile(
+            "^(?:save\s+flow\s+(.+)|(.+?)\s+flow\s+save(?:\s+karo|\s+kar\s+do)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern RUN_FLOW = Pattern.compile(
+            "^(?:(?:run|replay|play)\s+flow\s+(.+)|(.+?)\s+flow\s+(?:chalao|chala\s+do|run\s+karo|replay\s+karo))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DELETE_FLOW = Pattern.compile(
+            "^(?:(?:delete|remove)\s+flow\s+(.+)|(.+?)\s+flow\s+(?:delete|hatao)(?:\s+karo|\s+kar\s+do)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern LIST_FLOWS = Pattern.compile(
+            "^(?:list\s+flows|saved\s+flows(?:\s+dikhao|\s+batao)?|mere\s+flows)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    // v1.6.0: Per-App Correction Memory, Read-Only Notification Brain & Scheduled Routines.
+    private static final Pattern REMEMBER_RULE = Pattern.compile(
+            "^(?:remember\s+rule\s+(.+)|is\s+app\s+(?:me|mein)\s+yaad\s+rakh(?:\s+lo|\s+lena)?\s+(.+))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern LIST_RULES = Pattern.compile(
+            "^(?:list\s+(?:app\s+)?rules|app\s+rules(?:\s+dikhao|\s+batao)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern CLEAR_RULES = Pattern.compile(
+            "^(?:clear\s+(?:app\s+)?rules|app\s+rules\s+clear(?:\s+karo)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern READ_NOTIFICATIONS = Pattern.compile(
+            "^(?:read\s+notifications|notifications\s+(?:padho|sunao|batao)|kya\s+notification\s+aaya(?:\s+hai)?|new\s+messages\s+batao)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern CLEAR_NOTIFICATIONS_MEM = Pattern.compile(
+            "^(?:clear\s+notifications\s+memory|notification\s+memory\s+clear(?:\s+karo)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern SCHEDULE_ROUTINE = Pattern.compile(
+            "^(?:(?:schedule|set)\s+routine\s+(\d{1,2})(?::(\d{2}))?\s+(.+)|"
+                    + "roz\s+(\d{1,2})(?::(\d{2}))?\s+baje\s+(.+)|"
+                    + "routine\s+set\s+karo\s+(\d{1,2})(?::(\d{2}))?\s+(.+))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern LIST_ROUTINES = Pattern.compile(
+            "^(?:list\s+routines|mere\s+routines(?:\s+dikhao|\s+batao)?|saved\s+routines)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern CLEAR_ROUTINES = Pattern.compile(
+            "^(?:clear\s+routines|routines\s+(?:band|clear)(?:\s+karo)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    // v1.7.0: 3-Slot Visual Memory & Allowlisted Termux Dev Voice Runner.
+    private static final Pattern PIN_VISUAL_SLOT = Pattern.compile(
+            "^(?:is\s+(?:ui|screen)\s+ko\s+(slot\s*[123]|[a-z0-9_-]+)\s+(?:me|mein)\s+yaad\s+rakh(?:\s+lo|\s+lena)?|"
+                    + "(?:pin|remember|save)\s+(?:this\s+)?(?:ui|screen)\s+(?:to|in)\s+(slot\s*[123]|[a-z0-9_-]+))$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern LIST_VISUAL_SLOTS = Pattern.compile(
+            "^(?:list\s+ui\s+slots|pinned\s+ui(?:\s+slots)?(?:\s+dikhao|\s+batao)?|ui\s+slots\s+dikhao)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern INJECT_SLOT_CODE = Pattern.compile(
+            "^(?:(slot\s*[123])\s+(?:ka|ki)\s+code\s+(?:daal|dal|paste|likh|inject)(?:\s+do|\s+karo)?|"
+                    + "(?:inject|paste)\s+(slot\s*[123])\s+code(?:\s+(.+))?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DEV_GIT_STATUS = Pattern.compile(
+            "^(?:dev\s+git\s+status|git\s+status(?:\s+check(?:\s+karo)?|\s+dikhao)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DEV_RUN_TESTS = Pattern.compile(
+            "^(?:dev\s+run\s+tests|(?:python\s+)?tests\s+(?:chalao|run\s+karo)|run\s+unit\s+tests)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DEV_GIT_LOG = Pattern.compile(
+            "^(?:dev\s+git\s+log|recent\s+commits(?:\s+dikhao|\s+batao)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DEV_GIT_DIFF = Pattern.compile(
+            "^(?:dev\s+git\s+diff|git\s+diff(?:\s+dikhao|\s+batao)?)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private InstantCommands() {
     }
@@ -280,6 +387,177 @@ public final class InstantCommands {
                 JSONObject p = new JSONObject();
                 p.put("enabled", false);
                 return cmd("set_live_mode", p);
+            }
+            if (QUICK_WRITE_ON.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("enabled", true);
+                return cmd("set_quick_write", p);
+            }
+            if (QUICK_WRITE_OFF.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("enabled", false);
+                return cmd("set_quick_write", p);
+            }
+            if (COACH_MODE_ON.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("enabled", true);
+                return cmd("set_coach_mode", p);
+            }
+            if (COACH_MODE_OFF.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("enabled", false);
+                return cmd("set_coach_mode", p);
+            }
+            if (LIST_VISUAL_SLOTS.matcher(lower).matches()) {
+                return cmd("list_visual_slots", new JSONObject());
+            }
+            Matcher pinSlot = PIN_VISUAL_SLOT.matcher(rawPhrase);
+            if (pinSlot.matches()) {
+                String slot = pinSlot.group(1) != null ? pinSlot.group(1) : pinSlot.group(2);
+                JSONObject p = new JSONObject();
+                p.put("slot", slot == null ? VisualMemoryStore.DEFAULT_SLOT : slot.trim());
+                return cmd("pin_visual_slot", p);
+            }
+            Matcher injSlot = INJECT_SLOT_CODE.matcher(rawPhrase);
+            if (injSlot.matches()) {
+                String slot = injSlot.group(1) != null ? injSlot.group(1) : injSlot.group(2);
+                String extra = injSlot.group(3) == null ? "" : injSlot.group(3).trim();
+                JSONObject p = new JSONObject();
+                p.put("slot", slot == null ? VisualMemoryStore.DEFAULT_SLOT : slot.trim());
+                p.put("prompt", extra);
+                return cmd("inject_slot_code", p);
+            }
+            if (DEV_GIT_STATUS.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("command", "git_status");
+                return cmd("dev_command", p);
+            }
+            if (DEV_RUN_TESTS.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("command", "run_tests");
+                return cmd("dev_command", p);
+            }
+            if (DEV_GIT_LOG.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("command", "git_log");
+                return cmd("dev_command", p);
+            }
+            if (DEV_GIT_DIFF.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("command", "git_diff_stat");
+                return cmd("dev_command", p);
+            }
+            Matcher pinVm = PIN_VISUAL_MEMORY.matcher(rawPhrase);
+            if (pinVm.matches()) {
+                JSONObject p = new JSONObject();
+                String note = pinVm.group(1) == null ? "" : pinVm.group(1).trim();
+                p.put("note", note);
+                return cmd("pin_visual_memory", p);
+            }
+            if (CLEAR_VISUAL_MEMORY.matcher(lower).matches()) {
+                return cmd("clear_visual_memory", new JSONObject());
+            }
+            if (LIST_FLOWS.matcher(lower).matches()) {
+                return cmd("list_flows", new JSONObject());
+            }
+            Matcher remRule = REMEMBER_RULE.matcher(rawPhrase);
+            if (remRule.matches()) {
+                String rule = remRule.group(1) != null ? remRule.group(1) : remRule.group(2);
+                rule = rule == null ? "" : rule.trim();
+                if (!rule.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("rule", rule);
+                    return cmd("remember_rule", p);
+                }
+            }
+            if (LIST_RULES.matcher(lower).matches()) {
+                return cmd("list_rules", new JSONObject());
+            }
+            if (CLEAR_RULES.matcher(lower).matches()) {
+                return cmd("clear_rules", new JSONObject());
+            }
+            if (READ_NOTIFICATIONS.matcher(lower).matches()) {
+                return cmd("read_notifications", new JSONObject());
+            }
+            if (CLEAR_NOTIFICATIONS_MEM.matcher(lower).matches()) {
+                return cmd("clear_notifications_memory", new JSONObject());
+            }
+            if (LIST_ROUTINES.matcher(lower).matches()) {
+                return cmd("list_routines", new JSONObject());
+            }
+            if (CLEAR_ROUTINES.matcher(lower).matches()) {
+                return cmd("clear_routines", new JSONObject());
+            }
+            Matcher sched = SCHEDULE_ROUTINE.matcher(rawPhrase);
+            if (sched.matches()) {
+                String hStr = sched.group(1) != null ? sched.group(1)
+                        : (sched.group(4) != null ? sched.group(4) : sched.group(7));
+                String mStr = sched.group(2) != null ? sched.group(2)
+                        : (sched.group(5) != null ? sched.group(5) : sched.group(8));
+                String task = sched.group(3) != null ? sched.group(3)
+                        : (sched.group(6) != null ? sched.group(6) : sched.group(9));
+                try {
+                    int hour = Integer.parseInt(hStr.trim());
+                    int minute = (mStr == null || mStr.trim().isEmpty()) ? 0 : Integer.parseInt(mStr.trim());
+                    String cleanTask = task == null ? "" : task.trim();
+                    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && !cleanTask.isEmpty()) {
+                        JSONObject p = new JSONObject();
+                        p.put("hour", hour);
+                        p.put("minute", minute);
+                        p.put("task", cleanTask);
+                        return cmd("schedule_routine", p);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            Matcher saveFl = SAVE_FLOW.matcher(rawPhrase);
+            if (saveFl.matches()) {
+                String name = saveFl.group(1) != null ? saveFl.group(1) : saveFl.group(2);
+                name = name == null ? "" : name.trim();
+                if (!name.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("name", name);
+                    return cmd("save_flow", p);
+                }
+            }
+            Matcher runFl = RUN_FLOW.matcher(rawPhrase);
+            if (runFl.matches()) {
+                String name = runFl.group(1) != null ? runFl.group(1) : runFl.group(2);
+                name = name == null ? "" : name.trim();
+                if (!name.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("name", name);
+                    return cmd("run_flow", p);
+                }
+            }
+            Matcher delFl = DELETE_FLOW.matcher(rawPhrase);
+            if (delFl.matches()) {
+                String name = delFl.group(1) != null ? delFl.group(1) : delFl.group(2);
+                name = name == null ? "" : name.trim();
+                if (!name.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("name", name);
+                    return cmd("delete_flow", p);
+                }
+            }
+            Matcher injectPinned = INJECT_PINNED_CODE.matcher(rawPhrase);
+            if (injectPinned.matches()) {
+                JSONObject p = new JSONObject();
+                String extra = injectPinned.group(1) == null ? "" : injectPinned.group(1).trim();
+                p.put("prompt", extra);
+                p.put("use_pinned_ui", true);
+                return cmd("inject_code", p);
+            }
+            Matcher injectPrompt = INJECT_PROMPT_CODE.matcher(rawPhrase);
+            if (injectPrompt.matches()) {
+                String req = injectPrompt.group(1) != null ? injectPrompt.group(1) : injectPrompt.group(2);
+                req = req == null ? "" : req.trim();
+                if (!req.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("prompt", req);
+                    p.put("use_pinned_ui", false);
+                    return cmd("inject_code", p);
+                }
             }
             // Deep links / URLs (before open_app so URLs are not treated as apps).
             Matcher deepLink = DEEP_LINK.matcher(rawPhrase);

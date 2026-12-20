@@ -45,7 +45,7 @@ public final class GeminiClient {
             "type_text", "press_enter", "submit_search", "wait", "open_app",
             "volume_up", "volume_down", "mute", "flashlight_on", "flashlight_off",
             "update_plan", "zoom_region", "open_deep_link", "hand_to_user", "done",
-            "open_adfree_browser", "extract_web_elements", "click_web_id", "type_web_id"));
+            "open_adfree_browser", "extract_web_elements", "click_web_id", "type_web_id", "batch_actions"));
 
     private static final String[] SCREEN_IMAGE_HINTS = {
             "ye kya hai", "yeh kya hai", "ye kya h", "ye kya", "yeh kya", "screen",
@@ -389,8 +389,15 @@ public final class GeminiClient {
         }
         String screenContext = screenContext(context);
         String memory = ChatStore.recentContext(context, 10);
+        String appRules = AppMemoryStore.promptBlockForPackage(
+                context, LiveScreenCache.getForegroundPackage());
+        if (!appRules.isEmpty()) {
+            memory = (memory == null || memory.isEmpty()) ? appRules : (memory + "
+
+" + appRules);
+        }
         String screenshotBase64 = "";
-        boolean attachScreenshot = stepIndex <= 0 || visualContextNeeded
+        boolean attachScreenshot = visualContextNeeded
                 || shouldAttachScreenshot(goal);
         if (attachScreenshot && (extraImageBase64 == null || extraImageBase64.isEmpty())) {
             try {

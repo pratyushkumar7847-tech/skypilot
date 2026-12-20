@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stardive v1.2.0: Zero-dependency Android Screen-Control MCP Server.
+"""Stardive v1.3.0: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
 Stardive Android app's own loopback agent on http://127.0.0.1:8765, so
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "1.2.0"
+VERSION = "1.7.0"
 SERVER_INFO = {"name": "stardive", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
@@ -72,6 +72,7 @@ LOCAL_VOICE_ACTIONS = (
     "start_dictation", "stop_dictation", "define_macro", "run_macro",
     "delete_macro", "study_note", "study_mode_on", "study_mode_off",
     "set_gesture_mode", "set_live_mode",
+    "set_quick_write", "set_coach_mode",
 )
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
@@ -243,6 +244,28 @@ _LIVE_VOICE_ON = re.compile(
 _LIVE_VOICE_OFF = re.compile(
     r"^(?:(?:turn\s+off|stop|disable)\s+(?:the\s+)?" + _LIVE_WORDS + r"(?:\s+karo)?|"
     + _LIVE_WORDS + r"\s+(?:off|disable|band(?:\s+karo)?|stop(?:\s+karo)?))$",
+    re.I,
+)
+_QUICK_WRITE_WORDS = r"(?:quick\s*write|quickwrite|quick\s+likho)(?:\s+mode)?"
+_QUICK_WRITE_ON = re.compile(
+    r"^(?:(?:turn\s+on|enable|start)\s+(?:the\s+)?" + _QUICK_WRITE_WORDS + r"(?:\s+karo)?|"
+    + _QUICK_WRITE_WORDS + r"\s+(?:on|enable|chalu(?:\s+karo)?|start(?:\s+karo)?))$",
+    re.I,
+)
+_QUICK_WRITE_OFF = re.compile(
+    r"^(?:(?:turn\s+off|disable|stop)\s+(?:the\s+)?" + _QUICK_WRITE_WORDS + r"(?:\s+karo)?|"
+    + _QUICK_WRITE_WORDS + r"\s+(?:off|disable|band(?:\s+karo)?|stop(?:\s+karo)?))$",
+    re.I,
+)
+_COACH_WORDS = r"(?:(?:live\s+|voice\s+)?coach(?:\s+mode)?)"
+_COACH_MODE_ON = re.compile(
+    r"^(?:(?:turn\s+on|enable|start)\s+(?:the\s+)?" + _COACH_WORDS + r"(?:\s+karo)?|"
+    + _COACH_WORDS + r"\s+(?:on|enable|chalu(?:\s+karo)?|start(?:\s+karo)?))$",
+    re.I,
+)
+_COACH_MODE_OFF = re.compile(
+    r"^(?:(?:turn\s+off|disable|stop)\s+(?:the\s+)?" + _COACH_WORDS + r"(?:\s+karo)?|"
+    + _COACH_WORDS + r"\s+(?:off|disable|band(?:\s+karo)?|stop(?:\s+karo)?))$",
     re.I,
 )
 _PLATFORM = (
@@ -461,6 +484,14 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
         return {"action": "set_live_mode", "params": {"enabled": True}}
     if _LIVE_VOICE_OFF.match(lower):
         return {"action": "set_live_mode", "params": {"enabled": False}}
+    if _QUICK_WRITE_ON.match(lower):
+        return {"action": "set_quick_write", "params": {"enabled": True}}
+    if _QUICK_WRITE_OFF.match(lower):
+        return {"action": "set_quick_write", "params": {"enabled": False}}
+    if _COACH_MODE_ON.match(lower):
+        return {"action": "set_coach_mode", "params": {"enabled": True}}
+    if _COACH_MODE_OFF.match(lower):
+        return {"action": "set_coach_mode", "params": {"enabled": False}}
     if _HAND_TO_USER.match(lower):
         return {"action": "hand_to_user", "params": {"reason": "user asked to take over"}}
     if _SCREENSHOT.match(lower):
@@ -908,7 +939,7 @@ def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dic
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Stardive v1.2.0 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="Stardive v1.3.0 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
     parser.add_argument("--token", default=None,
                         help="bearer token (default: SKY_PILOT_TOKEN from .env)")

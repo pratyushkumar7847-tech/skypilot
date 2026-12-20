@@ -318,19 +318,19 @@ class RebrandAndVersionTest(unittest.TestCase):
     def test_version_and_rebrand(self):
         strings = read(MAIN / "res" / "values" / "strings.xml")
         self.assertIn('<string name="app_name">Stardive</string>', strings)
-        self.assertIn('<string name="app_version">v1.2.0</string>', strings)
+        self.assertIn('<string name="app_version">v1.7.0</string>', strings)
         self.assertIn("Stardive Screen Agent", strings)
         self.assertNotIn("SkyPilot", strings)
         manifest = read(MAIN / "AndroidManifest.xml")
-        self.assertIn('android:versionCode="14"', manifest)
-        self.assertIn('android:versionName="1.2.0"', manifest)
+        self.assertIn('android:versionCode="19"', manifest)
+        self.assertIn('android:versionName="1.7.0"', manifest)
         self.assertIn(".AdFreeAiBrowserActivity", manifest)
         self.assertIn(".StardiveTileService", manifest)
         self.assertNotIn(".SkyPilotTileService", manifest)
         self.assertNotIn("MEDIA_PROJECTION", manifest)
         gradle = read(ROOT / "app" / "build.gradle")
-        self.assertIn("versionCode 14", gradle)
-        self.assertIn('versionName "1.2.0"', gradle)
+        self.assertIn("versionCode 19", gradle)
+        self.assertIn('versionName "1.7.0"', gradle)
         notes = read(JAVA / "StudyNotes.java")
         self.assertIn("/sdcard/Download/Stardive_Notes.md", notes)
         widget = read(MAIN / "res" / "layout" / "skypilot_widget.xml")
@@ -367,10 +367,10 @@ class RebrandAndVersionTest(unittest.TestCase):
     def test_workflow_release_is_stardive_v120(self):
         workflow = read(ROOT / ".github" / "workflows" / "build_apk.yml")
         for token in (
-            "tag_name: v1.2.0",
-            "name: Stardive v1.2.0",
-            "stardive-v1.2.0-$KIND.apk",
-            "stardive-v1.2.0-${{ steps.apk.outputs.kind }}-apk",
+            "tag_name: v1.7.0",
+            "name: Stardive v1.7.0",
+            "stardive-v1.7.0-$KIND.apk",
+            "stardive-v1.7.0-${{ steps.apk.outputs.kind }}-apk",
         ):
             self.assertIn(token, workflow)
         self.assertNotIn("skypilot-v1.0.0", workflow)

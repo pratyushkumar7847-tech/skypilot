@@ -74,6 +74,7 @@ public class StatusBarIslandOverlay extends ViewGroup {
     private State state = State.IDLE;
     private boolean muted = false;
     private boolean waveActive = false;
+    private String draftStatus = "";
     private ValueAnimator morphAnimator;
 
     public StatusBarIslandOverlay(Context context) {
@@ -266,6 +267,25 @@ public class StatusBarIslandOverlay extends ViewGroup {
         return muted;
     }
 
+    /**
+     * Brief Quick Write drafting status shown on the collapsed 132dp x 32dp
+     * Stardive pill ("Listening..." / "Writing..."). Pass null/empty to
+     * restore the default "Stardive" label.
+     */
+    public void setDraftStatus(String status) {
+        draftStatus = status == null ? "" : status.trim();
+        if (label != null) {
+            label.setText(draftStatus.isEmpty() ? "Stardive" : draftStatus);
+        }
+        updateStatusLabel();
+        requestLayout();
+        invalidate();
+    }
+
+    public String getDraftStatus() {
+        return draftStatus;
+    }
+
     private void updateWaveActivity() {
         boolean active = waveActive || state == State.LISTENING;
         icon.setWaveActive(active);
@@ -300,7 +320,7 @@ public class StatusBarIslandOverlay extends ViewGroup {
                     break;
             }
         }
-        statusText.setText(text);
+        statusText.setText(draftStatus.isEmpty() ? text : draftStatus);
     }
 
     private void applyMorph() {
