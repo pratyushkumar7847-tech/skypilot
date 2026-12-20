@@ -56,6 +56,16 @@ public final class VisionEscalator {
         if (consecutiveStalls >= 1) {
             return "stall_recovery";
         }
+        String fgPkg = LiveScreenCache.getForegroundPackage();
+        if (step >= 2 && fgPkg != null && (fgPkg.contains("youtube")
+                || fgPkg.contains("chrome") || fgPkg.contains("browser")
+                || fgPkg.contains("instagram") || fgPkg.contains("amazon")
+                || fgPkg.contains("flipkart"))) {
+            return "rich_app_visual";
+        }
+        if (step >= 3 && (step % 2 == 1)) {
+            return "periodic_visual_check";
+        }
         int readable = countReadableNodes(liveElements);
         if (readable < MIN_READABLE_NODES) {
             return "low_accessibility_nodes";

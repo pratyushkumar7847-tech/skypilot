@@ -131,7 +131,7 @@ public final class Prefs {
     /** Mode A: Gemini Live audio-to-audio WebSocket. Default OFF (Mode B fast streaming). */
     public static boolean isLiveVoiceMode(Context context) {
         return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-                .getBoolean(KEY_LIVE_VOICE_MODE, false);
+                .getBoolean(KEY_LIVE_VOICE_MODE, true);
     }
 
     public static void setLiveVoiceMode(Context context, boolean enabled) {

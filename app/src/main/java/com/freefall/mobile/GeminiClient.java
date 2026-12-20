@@ -121,7 +121,7 @@ public final class GeminiClient {
             + "\"target\": \"...\", \"id\": 0, \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": true|false, "
             + "\"plan\": [\"step 1\", \"step 2\"], \"uri\": \"https://...\", \"reason\": \"...\", "
             + "\"actions\": [{\"action\": \"tap_id\", \"id\": 1}, {\"action\": \"wait\", \"ms\": 700}], "
-            + "\"reply\": \"short Hindi/Hinglish status or final answer\"}\n\n"
+            + "\"thought\": \"1-line reasoning of what is currently on screen and why this next action works\", \"reply\": \"short Hindi/Hinglish status or final answer\"}\n\n"
             + "Action meanings:\n"
             + "- open_app: target = installed app name to launch (e.g. YouTube, Chrome, Settings).\n"
             + "- tap_text: target = exact visible label or content description to tap. Prefer this over tap_xy.\n"
@@ -157,6 +157,9 @@ public final class GeminiClient {
             + "- " + SafetyGate.SCREEN_UNTRUSTED_RULE + "\n"
             + "- If step history says [TAP_HAD_NO_EFFECT] or a tap had no effect, do not repeat it blindly: tap a different element, try tap_id, zoom_region or scroll.\n"
             + "- After opening an app or typing a query, use press_enter or submit_search to search instead of tapping random text.\n"
+            + "- YOUTUBE FAST SEARCH: When the user asks to search or play a video/episode/song on YouTube, prefer open_deep_link with uri \"https://www.youtube.com/results?search_query=<url-encoded-query>\" in ONE step instead of typing in the search bar.\n"
+            + "- NEVER REPEAT A SEARCH: Once search results are loaded (or if you already ran open_deep_link / type_text / submit_search for that query), NEVER tap Search, NEVER type_text, and NEVER submit_search again!\n"
+            + "- SKIP YOUTUBE SHORTS FOR FULL VIDEOS: When the user asks for an episode, full video, movie, or song, NEVER tap a YouTube Short (\"Shorts\", \"#shorts\", vertical clip) or an ad. If only Shorts or ads appear at the top, call scroll_down until a real full-length video (e.g. 10-30 min duration or Episode title) is visible, tap that video card, and ONLY set done true AFTER the video player actually opens.\n"
             + "- If the screen is loading, use wait with a reasonable ms; never call wait twice in a row.\n"
             + "- If the same action failed twice, stop and use done/reply to tell the user.\n"
             + "- Use the current screen elements (and screenshot when attached) to find exact labels and confirm what happened.\n"
@@ -395,8 +398,8 @@ public final class GeminiClient {
             memory = (memory == null || memory.isEmpty()) ? appRules : (memory + "\n\n" + appRules);
         }
         String screenshotBase64 = "";
-        boolean attachScreenshot = visualContextNeeded
-                || shouldAttachScreenshot(goal);
+        // Open-AutoGLM-Android pattern: ALWAYS see the live screen on every agent step (never fly blind!)
+        boolean attachScreenshot = true;
         if (attachScreenshot && (extraImageBase64 == null || extraImageBase64.isEmpty())) {
             try {
                 screenshotBase64 = ScreenAgentService.takeScreenshot();
@@ -706,6 +709,10 @@ public final class GeminiClient {
             }
         }
         if (obj == null) {
+            JSONObject lineParsed = LineActionParser.parseLine(cleaned);
+            if (lineParsed != null) {
+                return normalizeDecision(lineParsed, cleaned);
+            }
             return replyDecision(fallbackReplyText(cleaned));
         }
         return normalizeDecision(obj, cleaned);
@@ -1172,8 +1179,12 @@ public final class GeminiClient {
             if (!elementsLine.isEmpty()) {
                 sb.append("1-line elements: ").append(elementsLine).append('\n');
             }
+            String fgPkg = LiveScreenCache.getForegroundPackage();
+            if (fgPkg != null && !fgPkg.isEmpty()) {
+                sb.append("Foreground app: ").append(fgPkg).append('\n');
+            }
             int lines = 0;
-            for (int i = 0; i < elements.length() && lines < 40; i++) {
+            for (int i = 0; i < elements.length() && lines < 60; i++) {
                 JSONObject el = elements.optJSONObject(i);
                 if (el == null) {
                     continue;
@@ -1185,8 +1196,8 @@ public final class GeminiClient {
                 if (label.isEmpty()) {
                     continue;
                 }
-                if (label.length() > 80) {
-                    label = label.substring(0, 80);
+                if (label.length() > 180) {
+                    label = label.substring(0, 180);
                 }
                 StringBuilder flags = new StringBuilder();
                 if (el.optBoolean("clickable", false)) {

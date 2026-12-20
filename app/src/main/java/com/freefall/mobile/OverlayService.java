@@ -80,6 +80,8 @@ public class OverlayService extends Service {
     public static final String ACTION_STOP_ALL_OVERLAYS = "com.freefall.mobile.action.STOP_ALL_OVERLAYS";
     public static final String ACTION_START_LISTENING = "com.freefall.mobile.action.START_LISTENING";
     public static final String ACTION_REPOSITION_PILL = "com.freefall.mobile.action.REPOSITION_PILL";
+    public static final String ACTION_RUN_COMMAND = "com.freefall.mobile.RUN_COMMAND";
+    public static final String EXTRA_COMMAND = "command";
     public static final String EXTRA_PILL_STATE = "pill_state";
 
     private static volatile OverlayService activeInstance;
@@ -202,6 +204,14 @@ public class OverlayService extends Service {
         }
         if (intent != null && ACTION_START_LISTENING.equals(intent.getAction())) {
             mainHandler.post(() -> OverlayService.this.onPillTapped());
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_RUN_COMMAND.equals(intent.getAction())) {
+            String cmd = intent.getStringExtra(EXTRA_COMMAND);
+            if (cmd != null && !cmd.trim().isEmpty()) {
+                final String trimmedCmd = cmd.trim();
+                mainHandler.post(() -> startAgent(trimmedCmd));
+            }
             return START_STICKY;
         }
         if (intent != null && ACTION_REPOSITION_PILL.equals(intent.getAction())) {
@@ -2565,10 +2575,112 @@ public class OverlayService extends Service {
                 } else if ("tap_id".equals(name)) {
                     req.put("action", "tap_id");
                     req.put("id", args.optInt("id", -1));
+                } else if ("open_app".equals(name)) {
+                    req.put("action", "open_app");
+                    req.put("app", args.optString("app", ""));
+                } else if ("open_deep_link".equals(name)) {
+                    req.put("action", "open_deep_link");
+                    req.put("url", args.optString("url", ""));
+                } else if ("tap_text".equals(name)) {
+                    req.put("action", "tap_text");
+                    req.put("text", args.optString("text", ""));
+                } else if ("press_enter".equals(name)) {
+                    req.put("action", "press_enter");
+                } else if ("back".equals(name)) {
+                    req.put("action", "back");
+                } else if ("home".equals(name)) {
+                    req.put("action", "home");
+                } else if ("read_screen".equals(name)) {
+                    result.put("ok", true);
+                    result.put("action", "read_screen");
+                    result.put("foreground_app", LiveScreenCache.getForegroundPackage());
+                    result.put("screen_elements", LiveScreenCache.getElementsLine());
+                    callback.onResult(result);
+                    return;
+                } else if ("run_actions".equals(name)) {
+                    String rawSteps = args.optString("steps_json", "[]").trim();
+                    org.json.JSONArray steps = new org.json.JSONArray(rawSteps);
+                    int limit = Math.min(steps.length(), 4);
+                    int completed = 0;
+                    boolean allOk = true;
+                    String lastErr = "";
+                    for (int i = 0; i < limit; i++) {
+                        JSONObject stepObj = steps.optJSONObject(i);
+                        if (stepObj == null) {
+                            continue;
+                        }
+                        String act = stepObj.optString("action", "").trim();
+                        if (act.isEmpty()) {
+                            continue;
+                        }
+                        JSONObject sReq = new JSONObject(stepObj.toString());
+                        if ("human_tap".equals(act) || "tap_xy".equals(act)) {
+                            int rx = sReq.optInt("x", -1);
+                            int ry = sReq.optInt("y", -1);
+                            int[] realSize = ScreenPixelMapper.getRealScreenSize(OverlayService.this);
+                            if (sReq.optBoolean("normalized", true) && rx >= 0 && rx <= 1000 && ry >= 0 && ry <= 1000) {
+                                int[] mapped = ScreenPixelMapper.normalizedToPhysical(rx, ry, realSize[0], realSize[1]);
+                                rx = mapped[0];
+                                ry = mapped[1];
+                            } else {
+                                rx = ScreenPixelMapper.clampPixel(rx, realSize[0]);
+                                ry = ScreenPixelMapper.clampPixel(ry, realSize[1]);
+                            }
+                            int[] sn = LineActionParser.snapCoordinates(rx, ry, LiveScreenCache.getLiveElements());
+                            sReq.put("x", sn[0]);
+                            sReq.put("y", sn[1]);
+                        }
+                        sReq.put("dry_run", Prefs.isDryRun(OverlayService.this));
+                        sReq.put("confirm", false);
+                        JSONObject sResp = AgentClient.post(OverlayService.this, "/command", sReq);
+                        if (sResp == null || !sResp.optBoolean("ok", false)) {
+                            allOk = false;
+                            lastErr = sResp != null ? sResp.optString("error", "step failed") : "Screen Agent unreachable";
+                            break;
+                        }
+                        completed++;
+                        if (i + 1 < limit) {
+                            try {
+                                Thread.sleep(180L);
+                            } catch (InterruptedException ignoredStepSleep) {
+                            }
+                        }
+                    }
+                    LiveAudioSocketClient activeClient = liveAudioClient;
+                    if (activeClient != null) {
+                        activeClient.pushImmediateScreenFrame();
+                    }
+                    result.put("ok", allOk);
+                    result.put("action", "run_actions");
+                    result.put("completed", completed);
+                    if (!lastErr.isEmpty()) {
+                        result.put("error", lastErr);
+                    }
+                    result.put("foreground_app", LiveScreenCache.getForegroundPackage());
+                    String line = LiveScreenCache.getElementsLine();
+                    if (line != null && !line.isEmpty()) {
+                        result.put("screen_elements", line.length() > 900 ? line.substring(0, 900) : line);
+                    }
+                    callback.onResult(result);
+                    return;
                 } else if ("human_tap".equals(name)) {
                     req.put("action", "human_tap");
-                    req.put("x", args.optInt("x", -1));
-                    req.put("y", args.optInt("y", -1));
+                    int rawX = args.optInt("x", -1);
+                    int rawY = args.optInt("y", -1);
+                    boolean isNorm = args.optBoolean("normalized", true);
+                    int[] realSize = ScreenPixelMapper.getRealScreenSize(OverlayService.this);
+                    if (isNorm && rawX >= 0 && rawX <= 1000 && rawY >= 0 && rawY <= 1000) {
+                        int[] mapped = ScreenPixelMapper.normalizedToPhysical(rawX, rawY, realSize[0], realSize[1]);
+                        rawX = mapped[0];
+                        rawY = mapped[1];
+                    } else {
+                        rawX = ScreenPixelMapper.clampPixel(rawX, realSize[0]);
+                        rawY = ScreenPixelMapper.clampPixel(rawY, realSize[1]);
+                    }
+                    int[] snapped = LineActionParser.snapCoordinates(
+                            rawX, rawY, LiveScreenCache.getLiveElements());
+                    req.put("x", snapped[0]);
+                    req.put("y", snapped[1]);
                     if (args.has("mode")) {
                         req.put("mode", args.optString("mode", ""));
                     }
@@ -2639,6 +2751,20 @@ public class OverlayService extends Service {
                 } else {
                     result.put("ok", resp.optBoolean("ok", false));
                     result.put("action", resp.optString("action", req.optString("action", name)));
+                    try {
+                        Thread.sleep(200L);
+                    } catch (InterruptedException ignoredSleep) {
+                    }
+                    LiveAudioSocketClient activeClient = liveAudioClient;
+                    if (activeClient != null) {
+                        activeClient.pushImmediateScreenFrame();
+                    }
+                    result.put("foreground_app", LiveScreenCache.getForegroundPackage());
+                    String liveLine = LiveScreenCache.getElementsLine();
+                    if (liveLine != null && !liveLine.isEmpty()) {
+                        result.put("screen_elements",
+                                liveLine.length() > 900 ? liveLine.substring(0, 900) : liveLine);
+                    }
                     if (resp.has("error")) {
                         result.put("error", resp.optString("error", ""));
                     }

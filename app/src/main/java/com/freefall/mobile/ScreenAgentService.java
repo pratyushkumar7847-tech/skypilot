@@ -2255,6 +2255,12 @@ public class ScreenAgentService extends AccessibilityService {
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
 
             String existing = safe(node.getText());
+            if (!existing.isEmpty() && existing.trim().equalsIgnoreCase(text.trim())) {
+                JSONObject already = ok("type_text");
+                already.put("method", "ALREADY_PRESENT");
+                already.put("chars", text.length());
+                return already;
+            }
             int len = existing.length();
             int selStart = node.getTextSelectionStart();
             int selEnd = node.getTextSelectionEnd();
@@ -2275,8 +2281,9 @@ public class ScreenAgentService extends AccessibilityService {
             if (needsAutoSpace(before, insertion)) {
                 insertion = " " + insertion;
             }
-            String newText = before + insertion + after;
-            int cursor = (before + insertion).length();
+            boolean isSingleLine = !node.isMultiLine();
+            String newText = isSingleLine ? text : (before + insertion + after);
+            int cursor = isSingleLine ? text.length() : (before + insertion).length();
 
             Bundle args = new Bundle();
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText);
@@ -3018,11 +3025,14 @@ public class ScreenAgentService extends AccessibilityService {
         return dispatchTapBlocking(x, y, label, Prefs.getGestureMode(this));
     }
 
-    private boolean dispatchTapBlocking(int x, int y, String label, String mode) {
+    private boolean dispatchTapBlocking(int rawX, int rawY, String label, String mode) {
         if (Prefs.isCoachMode(this)) {
             Log.i(TAG, "coach mode blocked tap gesture (watch-only)");
             return false;
         }
+        int[] realSize = ScreenPixelMapper.getRealScreenSize(this);
+        final int x = ScreenPixelMapper.clampPixel(rawX, realSize[0]);
+        final int y = ScreenPixelMapper.clampPixel(rawY, realSize[1]);
         PointerOverlay.showTap(this, x, y, label);
         final String gestureMode = HumanGestureEngine.normalizeMode(mode);
         final RectF safeBox = safeBoxAtPoint(x, y);

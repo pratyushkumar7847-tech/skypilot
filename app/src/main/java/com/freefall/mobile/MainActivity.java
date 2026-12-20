@@ -150,66 +150,33 @@ public class MainActivity extends Activity {
         heroCard.setOnClickListener(v -> triggerStartListening());
         root.addView(heroCard, matchWrap(0, 0, 0, dp(14)));
 
-        // Card 2: Core Setup (Permissions, Pill, Voice, Gemini Key)
+        // Auto-configure all Skydive-class engines silently in the background (zero switches!)
+        Prefs.setCoachMode(this, false);
+        Prefs.setStreamingTtsEnabled(this, true);
+        Prefs.setLiveVoiceMode(this, true);
+        Prefs.setLiveVisionCacheEnabled(this, true);
+
+        // Ultra-minimal 5-item home UI: Start hero card + 4 clean rows (Chat, Permissions, API key, Update)
         LinearLayout cardCore = settingsCard();
-        addSettingsRow(cardCore, "\u26E8", "Permissions",
+        addSettingsRow(cardCore, "\uD83D\uDCAC", "Chat", "Open",
+                false, v -> showQuickChatDialog());
+        addSettingsRow(cardCore, "\u2714", "Permissions",
                 Settings.canDrawOverlays(this) && isAccessibilityEnabled() ? "Ready" : "Setup",
-                false, v -> showQuickPermissionsDialog());
-        addSettingsRow(cardCore, "\u25C9", "Floating status pill",
-                Prefs.isPillBelowStatusBar(this) ? "Below bar" : "Top notch",
-                true, v -> togglePillPositionLive());
-        addSettingsRow(cardCore, "\u266B", "Voice & speed", "400ms",
-                true, v -> {
-                    Prefs.setCoachMode(this, false);
-                    Prefs.setStreamingTtsEnabled(this, true);
-                    triggerStartListening();
-                });
+                true, v -> showQuickPermissionsDialog());
         addSettingsRow(cardCore, "\u2728", "Gemini API key",
                 SecureVault.hasKey(this, SecureVault.KEY_1) ? "Saved" : "Add key",
-                true, v -> openClassicControls(root));
-        root.addView(cardCore, matchWrap(0, 0, 0, dp(14)));
-
-        // Card 3: Smart Features (Flows, Rules, Notifications, Routines)
-        LinearLayout cardSmart = settingsCard();
-        addSettingsRow(cardSmart, "\u21BB", "Saved flows & routines", "0-AI",
-                false, v -> openClassicControls(root));
-        addSettingsRow(cardSmart, "\u2699", "Notification brain",
-                StardiveNotificationService.isListenerEnabled(this) ? "On" : "Off",
+                true, v -> showQuickApiKeyDialog());
+        addSettingsRow(cardCore, "\u2B07", "App update", "Check",
                 true, v -> {
-                    try {
-                        startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
-                    } catch (Exception e) {
-                        toast("Open Settings > Notification access > Stardive");
-                    }
+                    toast("Checking GitHub releases...");
+                    GitHubAutoUpdater.checkLatestReleaseAsync(this, getInstalledVersionName(), info -> {
+                        toast(info.message);
+                        if (info.available || !info.apkUrl.isEmpty()) {
+                            GitHubAutoUpdater.openUpdateDownload(this, info);
+                        }
+                    });
                 });
-        addSettingsRow(cardSmart, "\u25A3", "Ad-free AI browser", "",
-                true, v -> {
-                    try {
-                        startActivity(new Intent(this, AdFreeAiBrowserActivity.class));
-                    } catch (Exception e) {
-                        toast("Could not open browser");
-                    }
-                });
-        addSettingsRow(cardSmart, "\u231A", "Chat history", "",
-                true, v -> showChatHistoryDialog());
-        root.addView(cardSmart, matchWrap(0, 0, 0, dp(14)));
-
-        // Card 4: System & All Controls
-        LinearLayout cardSys = settingsCard();
-        addSettingsRow(cardSys, "\u26A1", "Start / stop pill",
-                isPillRunning() ? "On" : "Off",
-                false, v -> {
-                    if (isPillRunning()) {
-                        stopService(new Intent(this, OverlayService.class));
-                        toast("Pill stopped");
-                    } else {
-                        startPill();
-                    }
-                    refreshStatus();
-                });
-        addSettingsRow(cardSys, "\u2630", "All settings & API keys", "Expand",
-                true, v -> toggleClassicControls(root));
-        root.addView(cardSys, matchWrap(0, 0, 0, dp(16)));
+        root.addView(cardCore, matchWrap(0, 0, 0, dp(16)));
 
         // Classic Sections 1-5 start cleanly collapsed underneath (all tests & power controls preserved!)
         classicStartIndex = root.getChildCount();
@@ -1595,5 +1562,69 @@ public class MainActivity extends Activity {
 
     private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void showQuickApiKeyDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("Paste Gemini API key (AIza...)");
+        input.setSingleLine(true);
+        input.setTextColor(0xFFFFFFFF);
+        input.setHintTextColor(0xFF777777);
+        input.setPadding(dp(16), dp(14), dp(16), dp(14));
+        new AlertDialog.Builder(this)
+                .setTitle("Gemini API key")
+                .setView(input)
+                .setPositiveButton("Save", (d, w) -> {
+                    String k = input.getText() == null ? "" : input.getText().toString().trim();
+                    if (k.isEmpty()) {
+                        toast("Key cannot be empty");
+                        return;
+                    }
+                    SecureVault.saveKey(this, SecureVault.KEY_1, k);
+                    toast("API key saved securely");
+                    refreshStatus();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showQuickChatDialog() {
+        final EditText input = new EditText(this);
+        input.setHint("Type a command or ask Stardive...");
+        input.setSingleLine(true);
+        input.setTextColor(0xFFFFFFFF);
+        input.setHintTextColor(0xFF777777);
+        input.setPadding(dp(16), dp(14), dp(16), dp(14));
+        new AlertDialog.Builder(this)
+                .setTitle("Stardive Chat")
+                .setView(input)
+                .setPositiveButton("Send", (d, w) -> {
+                    String cmd = input.getText() == null ? "" : input.getText().toString().trim();
+                    if (cmd.isEmpty()) {
+                        return;
+                    }
+                    if (!isPillRunning()) {
+                        startPill();
+                    }
+                    Intent send = new Intent(this, OverlayService.class);
+                    send.setAction(OverlayService.ACTION_RUN_COMMAND);
+                    send.putExtra(OverlayService.EXTRA_COMMAND, cmd);
+                    try {
+                        startService(send);
+                        toast("Running: " + cmd);
+                    } catch (Exception e) {
+                        toast("Start Stardive pill first");
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private String getInstalledVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "1.7.0";
+        }
     }
 }

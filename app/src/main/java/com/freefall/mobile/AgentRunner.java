@@ -10,6 +10,7 @@ import org.json.JSONObject;
 
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -35,7 +36,7 @@ public final class AgentRunner {
     private static final int MAX_HISTORY_STEPS = 30;
     private static final int MAX_REJECTED_TARGETS = 12;
     private static final int MAX_PLAN_STEPS = 30;
-    private static final long MIN_SETTLE_MS = 300L;
+    private static final long MIN_SETTLE_MS = 750L;
     private static final long MAX_SETTLE_MS = 1200L;
     private static final long QUIET_WINDOW_MS = 180L;
     private static final long TAP_VERIFY_MS = 400L;
@@ -183,6 +184,9 @@ public final class AgentRunner {
         String visualContext = "";
         int zoomRetries = 0;
         int consecutiveStalls = 0;
+        String lastSearchSig = "";
+        String lastActionSig = "";
+        int sameActionCount = 0;
         for (int step = 1; step <= MAX_STEPS; step++) {
             if (aborted.get()) {
                 notifyAborted();
@@ -217,13 +221,23 @@ public final class AgentRunner {
                 }
             });
 
+            long clockObsStart = SystemClock.uptimeMillis();
             boolean needVisual = VisionEscalator.shouldEscalateVision(
                     goal, visualContext, LiveScreenCache.getLiveElements(),
                     step, consecutiveStalls, !pendingZoomImage.isEmpty());
-            JSONObject decision;
+            long clockObsMs = SystemClock.uptimeMillis() - clockObsStart;
+            long clockInferStart = SystemClock.uptimeMillis();
+            boolean usedLocalFastPath = false;
+            JSONObject decision = null;
+            if (step == 1 && pendingZoomImage.isEmpty()) {
+                decision = LocalTargetEngine.tryLocalAction(goal, LiveScreenCache.getLiveElements());
+                usedLocalFastPath = (decision != null);
+            }
             try {
-                decision = GeminiClient.planStep(context, goal, stepHistory, step - 1,
-                        needVisual, pendingZoomImage);
+                if (decision == null) {
+                    decision = GeminiClient.planStep(context, goal, stepHistory, step - 1,
+                            needVisual, pendingZoomImage);
+                }
                 pendingZoomImage = "";
             } catch (Exception e) {
                 if (aborted.get()) {
@@ -242,8 +256,28 @@ public final class AgentRunner {
                 return;
             }
 
+            long clockInferMs = SystemClock.uptimeMillis() - clockInferStart;
             capturePlan(decision);
+            if (usedLocalFastPath) {
+                long dStart = SystemClock.uptimeMillis();
+                String localAct = decision.optString("action", "").trim();
+                String localReply = decision.optString("reply", "Done").trim();
+                long localBaseline = ScreenAgentService.getLastEventTimestamp();
+                ExecResult localRes = executeAction(localAct, decision, step);
+                long dMs = SystemClock.uptimeMillis() - dStart;
+                long sStart = SystemClock.uptimeMillis();
+                settleAfterAction(localBaseline);
+                long sMs = SystemClock.uptimeMillis() - sStart;
+                SixClocksProfiler.recordStep(context, step, localAct, true,
+                        clockObsMs, 0L, 0L, dMs, sMs, 0L);
+                if (localRes != null && localRes.ok) {
+                    notifyFinished(localReply);
+                    return;
+                }
+            }
             String action = decision.optString("action", "").trim();
+            SixClocksProfiler.recordStep(context, step, action, false,
+                    clockObsMs, 0L, clockInferMs, 0L, 0L, 0L);
             String reply = decision.optString("reply", "").trim();
             String target = decision.optString("target", "").trim();
             if (reply.isEmpty()) {
@@ -299,6 +333,43 @@ public final class AgentRunner {
                     }
                     continue;
                 }
+                String normTarget = actionDecision.optString("target",
+                        actionDecision.optString("uri", "")).trim().toLowerCase(Locale.US);
+                String curSig = stepAction + "|" + normTarget;
+                boolean isSearchOp = "type_text".equals(stepAction)
+                        || "submit_search".equals(stepAction)
+                        || "press_enter".equals(stepAction)
+                        || ("open_deep_link".equals(stepAction) && normTarget.contains("search_query"));
+                if (isSearchOp && !lastSearchSig.isEmpty() && curSig.equals(lastSearchSig)) {
+                    consecutiveStalls++;
+                    try {
+                        appendHistory(stepHistory, "[LOOP_BLOCKED] You ALREADY ran '"
+                                + stepAction + " " + normTarget
+                                + "'. DO NOT search or type again! Scroll down (scroll_down) past Shorts/ads and tap a real full-length video.");
+                    } catch (Exception ignored) {
+                    }
+                    break;
+                }
+                if (curSig.equals(lastActionSig) && !"scroll_down".equals(stepAction)
+                        && !"scroll_up".equals(stepAction) && !"scroll".equals(stepAction)) {
+                    sameActionCount++;
+                    if (sameActionCount >= 2) {
+                        consecutiveStalls++;
+                        try {
+                            appendHistory(stepHistory, "[LOOP_BLOCKED] Repeated '"
+                                    + stepAction + " " + normTarget
+                                    + "' too many times. Try scroll_down or tap a different video card.");
+                        } catch (Exception ignored) {
+                        }
+                        break;
+                    }
+                } else {
+                    lastActionSig = curSig;
+                    sameActionCount = 0;
+                }
+                if (isSearchOp) {
+                    lastSearchSig = curSig;
+                }
                 boolean tapLike = isTapLike(stepAction);
                 String beforeSignature = tapLike ? ScreenAgentService.screenSignature() : null;
                 long settleBaseline = ScreenAgentService.getLastEventTimestamp();
@@ -329,8 +400,10 @@ public final class AgentRunner {
                 if (result.ok && !result.summary.startsWith("dry-run")) {
                     ChatStore.logAction(context, description + " -> " + result.summary);
                 }
+                String thought = decision.optString("thought", "").trim();
                 try {
                     appendHistory(stepHistory, "Step " + step + ": "
+                            + (thought.isEmpty() ? "" : "[" + SafetyGate.shortText(thought) + "] ")
                             + description + " -> " + result.summary);
                 } catch (Exception ignored) {
                 }
@@ -338,6 +411,11 @@ public final class AgentRunner {
                     consecutiveStalls++;
                 } else {
                     consecutiveStalls = 0;
+                }
+                // Event-driven settle FIRST so screenDigest and screenSignature see the NEW screen!
+                if (!settleAfterAction(settleBaseline)) {
+                    notifyAborted();
+                    return;
                 }
                 visualContext = stepAction + " " + result.contextHint
                         + (result.summary.contains("TAP_HAD_NO_EFFECT")
@@ -347,13 +425,6 @@ public final class AgentRunner {
                             + ScreenAgentService.screenDigest()
                             + (planSteps.length() > 0 ? " | plan=" + planLabel() : ""));
                 } catch (Exception ignored) {
-                }
-
-                // Event-driven settle: wait at least 300ms, advance early once
-                // AccessibilityEvents go quiet, and never wait more than 1200ms.
-                if (!settleAfterAction(settleBaseline)) {
-                    notifyAborted();
-                    return;
                 }
                 // v1.2.0 visual fallback: after a 400ms Check-Then-Act tap
                 // no-effect, retry with up to 2x zoom_region crops.
@@ -391,9 +462,11 @@ public final class AgentRunner {
                     String afterSignature = ScreenAgentService.screenSignature();
                     if (!beforeSignature.isEmpty()
                             && beforeSignature.equals(afterSignature)) {
+                        consecutiveStalls++;
+                        visualContext = stepAction + " TAP_HAD_NO_EFFECT";
                         try {
                             appendHistory(stepHistory,
-                                    "[TAP_HAD_NO_EFFECT] last tap had no effect, try alternate element or scroll");
+                                    "[TAP_HAD_NO_EFFECT] last tap did NOT change the screen! Do NOT tap the same thing again — use the screenshot, scroll, or tap a different element.");
                         } catch (Exception ignored) {
                         }
                     }
@@ -613,8 +686,9 @@ public final class AgentRunner {
                     ? params.optInt("x", -1) : decision.optInt("x", -1);
             int y = params != null && params.has("y")
                     ? params.optInt("y", -1) : decision.optInt("y", -1);
-            req.put("x", x);
-            req.put("y", y);
+            int[] snapped = LineActionParser.snapCoordinates(x, y, LiveScreenCache.getLiveElements());
+            req.put("x", snapped[0]);
+            req.put("y", snapped[1]);
             if ("long_press".equals(action)) {
                 int ms = params != null && params.has("duration_ms")
                         ? params.optInt("duration_ms", 700) : decision.optInt("duration_ms", 700);
