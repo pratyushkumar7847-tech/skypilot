@@ -9,6 +9,7 @@ public final class Prefs {
     private static final String KEY_DRY_RUN = "dry_run";
     private static final String KEY_CONTINUOUS_MIC = "continuous_mic";
     private static final String KEY_VOICE_REPLIES = "voice_replies";
+    private static final String KEY_LIVE_VIDEO_MODE = "live_video_mode";
 
     private Prefs() {
     }
@@ -48,6 +49,19 @@ public final class Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_VOICE_REPLIES, enabled)
+                .apply();
+    }
+
+    /** Gemini Live 1 FPS video + full-duplex audio mode. Default OFF. */
+    public static boolean isLiveVideoMode(Context context) {
+        SharedPreferences sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+        return sp.getBoolean(KEY_LIVE_VIDEO_MODE, false);
+    }
+
+    public static void setLiveVideoMode(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_LIVE_VIDEO_MODE, enabled)
                 .apply();
     }
 }

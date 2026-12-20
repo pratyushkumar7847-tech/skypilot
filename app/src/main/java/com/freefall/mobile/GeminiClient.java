@@ -38,7 +38,7 @@ public final class GeminiClient {
     private static final int READ_TIMEOUT_MS = 30000;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
             "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "tap_number",
-            "long_press", "scroll_down", "scroll_up", "scroll_until_found", "back",
+            "long_press", "swipe", "scroll_down", "scroll_up", "scroll_until_found", "back",
             "home", "recents", "notifications", "show_numbers", "hide_numbers",
             "type_text", "press_enter", "submit_search", "wait", "open_app",
             "volume_up", "volume_down", "mute", "flashlight_on", "flashlight_off",
@@ -54,8 +54,9 @@ public final class GeminiClient {
     private static final String SYSTEM_PROMPT =
             "You are SkyPilot, a helpful voice assistant controlling an Android phone through Freefall-Mobile.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
+            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|swipe|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
             + "\"target\": \"...\", \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": false, "
+            + "\"actions\": [{\"action\": \"tap_text\", \"target\": \"...\"}, {\"action\": \"wait\", \"ms\": 700}], "
             + "\"reply\": \"short natural Hinglish/Hindi spoken response (1-2 crisp sentences)\"}\n\n"
             + "When to use each action:\n"
             + "- reply: Use this when the user asks a question, wants an explanation, makes general conversation, "
@@ -74,10 +75,14 @@ public final class GeminiClient {
             + "- done: set done true when a multi-step goal is complete, with the final answer in reply.\n"
             + "- type_text: target = exact text to type into the focused field.\n"
             + "- long_press: x and y = integer screen coordinates to long-press (optional duration_ms).\n"
+            + "- swipe: x1, y1, x2, y2 = integer screen coordinates to swipe from/to (optional duration_ms).\n"
             + "- press_enter / submit_search: press the keyboard Enter/Search key or visible Search/Go button. Leave target empty.\n"
             + "- wait: wait for a loading screen or animation; set ms between 500 and 4000.\n\n"
             + "Rules:\n"
-            + "- Choose exactly one action per request.\n"
+            + "- Choose exactly one action per request. Optionally include \"actions\" with up to 3 sequential micro-actions "
+            + "(for example [tap, wait, tap]) only when a transient UI element/button/suggestion needs a short chain; the first "
+            + "action must match actions[0] and each entry uses the same action/target/params/x/y fields. Omit actions for normal single steps.\n"
+            + "- " + SafetyGate.SCREEN_UNTRUSTED_RULE + "\n"
             + "- Prefer tap_text with the exact visible label over tap_xy.\n"
             + "- For read requests, use read_screen.\n"
             + "- Always fill \"reply\" with a short spoken-style Hindi/Hinglish response: for reply answers it is the "
@@ -95,8 +100,9 @@ public final class GeminiClient {
             + "You receive the original user goal, a compact history of previous steps, the current visible screen elements, "
             + "and sometimes a resized JPEG screenshot. Plan and execute ONE next action per step until the goal is complete.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
+            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|swipe|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
             + "\"target\": \"...\", \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": true|false, "
+            + "\"actions\": [{\"action\": \"tap_text\", \"target\": \"...\"}, {\"action\": \"wait\", \"ms\": 700}], "
             + "\"reply\": \"short Hindi/Hinglish status or final answer\"}\n\n"
             + "Action meanings:\n"
             + "- open_app: target = installed app name to launch (e.g. YouTube, Chrome, Settings).\n"
@@ -104,6 +110,7 @@ public final class GeminiClient {
             + "- tap_xy: x and y = integer screen coordinates (only when no label exists or coordinates are given).\n"
             + "- type_text: target = exact text to type into the currently focused text field.\n"
             + "- long_press: x and y = integer screen coordinates to long-press (optional duration_ms 450..2000).\n"
+            + "- swipe: x1, y1, x2, y2 = integer screen coordinates to swipe from/to (optional duration_ms 50..2000).\n"
             + "- press_enter / submit_search: submit a search box or text field using the keyboard Enter/Search key (or a visible Search/Go button). Leave target empty.\n"
             + "- wait: wait for content/loading to settle. Set \"ms\" between 500 and 4000.\n"
             + "- scroll_down, scroll_up, back, home, recents, notifications, read_screen, screenshot: leave target empty and x/y as 0.\n"
@@ -114,6 +121,9 @@ public final class GeminiClient {
             + "- reply: stop and answer the user directly in reply (for questions or when no phone action is needed).\n\n"
             + "Rules:\n"
             + "- You have up to 12 steps. Take one concrete action per step; do not repeat a failed action blindly. Use the step history and screen to adapt.\n"
+            + "- Optionally include \"actions\" with up to 3 sequential micro-actions (for example [tap, wait, tap]) when a transient UI element, suggestion or animation needs a quick chain; the primary \"action\" must match actions[0]. Never include risky actions without expecting SafetyGate confirmation.\n"
+            + "- " + SafetyGate.SCREEN_UNTRUSTED_RULE + "\n"
+            + "- If step history says a tap had no effect, do not repeat it blindly: tap a different element or scroll.\n"
             + "- After opening an app or typing a query, use press_enter or submit_search to search instead of tapping random text.\n"
             + "- If the screen is loading, use wait with a reasonable ms; never call wait twice in a row.\n"
             + "- If the same action failed twice, stop and use done/reply to tell the user.\n"
@@ -611,6 +621,29 @@ public final class GeminiClient {
         if (legacyParams == null) {
             legacyParams = new JSONObject();
         }
+        JSONArray normalizedActions = normalizeMicroActions(obj.optJSONArray("actions"), rawCleaned);
+        if (normalizedActions.length() > 0) {
+            JSONObject firstAction = normalizedActions.optJSONObject(0);
+            if (firstAction != null) {
+                String firstAct = firstAction.optString("action", "").trim().toLowerCase(Locale.ROOT);
+                if (action.isEmpty() || action.equals(firstAct)) {
+                    action = firstAct;
+                    JSONObject firstParams = firstAction.optJSONObject("params");
+                    if (firstParams != null) {
+                        legacyParams = firstParams;
+                    }
+                    if (reply.isEmpty()) {
+                        reply = firstAction.optString("reply", reply);
+                    }
+                    for (String key : new String[]{"target", "x", "y", "x1", "y1", "x2", "y2",
+                            "number", "ms", "duration_ms", "text", "app"}) {
+                        if (!obj.has(key) && firstAction.has(key)) {
+                            obj.put(key, firstAction.get(key));
+                        }
+                    }
+                }
+            }
+        }
         if (action.isEmpty()) {
             return replyDecision(!reply.isEmpty() ? reply : fallbackReplyText(rawCleaned));
         }
@@ -675,6 +708,21 @@ public final class GeminiClient {
                         : legacyParams.optInt("duration_ms", 700);
                 clean.put("duration_ms", Math.max(450, Math.min(2000, ms)));
             }
+        } else if ("swipe".equals(action)) {
+            int x1 = obj.has("x1") ? obj.optInt("x1", -1) : legacyParams.optInt("x1", -1);
+            int y1 = obj.has("y1") ? obj.optInt("y1", -1) : legacyParams.optInt("y1", -1);
+            int x2 = obj.has("x2") ? obj.optInt("x2", -1) : legacyParams.optInt("x2", -1);
+            int y2 = obj.has("y2") ? obj.optInt("y2", -1) : legacyParams.optInt("y2", -1);
+            if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) {
+                return missingTargetReply(reply, rawCleaned);
+            }
+            int ms = obj.has("duration_ms") ? obj.optInt("duration_ms", 300)
+                    : legacyParams.optInt("duration_ms", 300);
+            clean.put("x1", x1);
+            clean.put("y1", y1);
+            clean.put("x2", x2);
+            clean.put("y2", y2);
+            clean.put("duration_ms", Math.max(50, Math.min(2000, ms)));
         } else if ("scroll_until_found".equals(action)) {
             String text = legacyParams.optString("text",
                     legacyParams.optString("query", "")).trim();
@@ -724,6 +772,13 @@ public final class GeminiClient {
             out.put("x", clean.optInt("x", 0));
             out.put("y", clean.optInt("y", 0));
         }
+        if ("swipe".equals(action)) {
+            out.put("x1", clean.optInt("x1", 0));
+            out.put("y1", clean.optInt("y1", 0));
+            out.put("x2", clean.optInt("x2", 0));
+            out.put("y2", clean.optInt("y2", 0));
+            out.put("duration_ms", clean.optInt("duration_ms", 300));
+        }
         if ("tap_number".equals(action)) {
             out.put("number", clean.optInt("number", 0));
         }
@@ -735,7 +790,48 @@ public final class GeminiClient {
                 out.put("done", true);
             }
         }
+        if (normalizedActions.length() > 0) {
+            out.put("actions", normalizedActions);
+        }
         return out;
+    }
+
+    /**
+     * Normalizes the optional Gemini "actions" array into up to 3 sequential
+     * micro-actions (for example tap -> wait -> tap). Each entry is a normal
+     * full decision object and is validated with the same rules.
+     */
+    private static JSONArray normalizeMicroActions(JSONArray rawActions, String rawCleaned)
+            throws Exception {
+        JSONArray normalized = new JSONArray();
+        if (rawActions == null || rawActions.length() == 0) {
+            return normalized;
+        }
+        int limit = Math.min(3, rawActions.length());
+        for (int i = 0; i < limit; i++) {
+            JSONObject entry = rawActions.optJSONObject(i);
+            if (entry == null) {
+                continue;
+            }
+            JSONObject copy;
+            try {
+                copy = new JSONObject(entry.toString());
+            } catch (Exception ignored) {
+                continue;
+            }
+            copy.remove("actions");
+            JSONObject sub = normalizeDecision(copy, rawCleaned);
+            if (sub == null) {
+                continue;
+            }
+            String subAction = sub.optString("action", "").trim();
+            if (subAction.isEmpty() || "reply".equals(subAction) || "done".equals(subAction)
+                    || !ACTIONS.contains(subAction)) {
+                continue;
+            }
+            normalized.put(sub);
+        }
+        return normalized;
     }
 
     private static JSONObject missingTargetReply(String reply, String rawCleaned) throws Exception {

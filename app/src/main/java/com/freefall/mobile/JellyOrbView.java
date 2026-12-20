@@ -11,30 +11,29 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
-import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.SweepGradient;
-import android.os.Build;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.View;
-import android.view.animation.AccelerateDecelerateInterpolator;
 
 /**
- * SkyPilot's flagship Dark Metallic Liquid-Glass 4-Star Orb.
+ * SkyPilot v0.8.0 Chrome Liquid-Glass 4-Star Orb.
  *
- * A compact circular obsidian-glass orb rendered with plain Android Canvas
- * layers (plus an Android 13+ RuntimeShader AGSL glass highlight when
- * available):
- *   1. soft outer ambient drop shadow,
- *   2. deep obsidian radial metallic-glass body with inner dark vignette,
- *   3. animated iridescent chromatic rim refraction (SweepGradient),
- *   4. crisp top-left glossy crescent + bottom-right blue bounce rim,
- *   5. centered glowing 4-point AI star with chromatic bloom and ice-white core.
+ * Rendered with plain Android Canvas layers (zero third-party dependencies):
+ *   1. soft outer drop shadow,
+ *   2. mirror-polished silver-chrome bezel (~3.8dp) built from a metallic
+ *      SweepGradient (#FFFFFF, #D1D5DB, #1F2937, #F8FAFC, #374151) with only
+ *      two tiny hairline chromatic glints (amber + cyan) on specular edges,
+ *   3. smoky reflective mercury glass interior (#6B7280 -> #374151 -> #111827)
+ *      with a subtle curved top reflection band,
+ *   4. a plump, softly rounded-tip 4-point star (~42% of the orb diameter)
+ *      filled with a diagonal warm-coral -> pure-white -> electric-blue
+ *      gradient and a soft outer glow.
  *
- * All seven original states (IDLE, LISTENING, READ_SCREEN, THINKING, DONE,
- * SAFETY_ALERT, ERROR) remain API compatible and animate the rim speed, star
- * pulse, completion ripple and warm alert glow.
+ * All seven states (IDLE, LISTENING, READ_SCREEN, THINKING, DONE,
+ * SAFETY_ALERT, ERROR) remain API compatible and animate the star pulse,
+ * subtle bezel glint phase, completion ripple and warm alert aura.
  */
 public class JellyOrbView extends View {
 
@@ -49,53 +48,15 @@ public class JellyOrbView extends View {
     }
 
     private static final long AUTO_RETURN_MS = 1800L;
-    private static final int INK_BLUE = 0xFF38BDF8;
-    private static final int INK_CYAN = 0xFF67E8F9;
-    private static final int INK_AMBER = 0xFFFB923C;
-    private static final int INK_LIME = 0xFFD9F99D;
-    private static final int INK_COBALT = 0xFF2563EB;
-    private static final int INK_GLASS = 0xFF0C1424;
 
-    private static final int[] RIM_COLORS = {
-            INK_BLUE, INK_CYAN, INK_AMBER, INK_LIME, INK_COBALT, INK_GLASS, INK_BLUE
+    // Mirror-polished silver-chrome bezel sweep (neutral, never a rainbow ring).
+    private static final int[] CHROME_SWEEP_COLORS = {
+            0xFFFFFFFF, 0xFFD1D5DB, 0xFF1F2937, 0xFFF8FAFC, 0xFF374151,
+            0xFFE5E7EB, 0xFFFFFFFF
     };
-    private static final float[] RIM_POSITIONS = {
-            0.00f, 0.17f, 0.34f, 0.50f, 0.66f, 0.83f, 1.00f
+    private static final float[] CHROME_SWEEP_POSITIONS = {
+            0.00f, 0.16f, 0.34f, 0.52f, 0.70f, 0.86f, 1.00f
     };
-    private static final int[] ALERT_SWEEP_COLORS = {
-            0xFFF97316, 0xFFFDE68A, 0xFFEF4444, 0xFFFB923C, 0xFFF97316
-    };
-    private static final float[] ALERT_SWEEP_POSITIONS = {
-            0.00f, 0.24f, 0.50f, 0.76f, 1.00f
-    };
-
-    private static final String GLASS_AGSL =
-            "uniform float uRadius;\n"
-            + "uniform float uPhase;\n"
-            + "uniform float uAlert;\n"
-            + "half4 main(float2 fragCoord) {\n"
-            + "  float2 p = fragCoord / max(uRadius, 1.0);\n"
-            + "  float r = length(p);\n"
-            + "  float inside = 1.0 - smoothstep(0.94, 1.0, r);\n"
-            + "  float ang = atan(p.y, p.x);\n"
-            + "  float band = smoothstep(0.70, 0.92, r) * (1.0 - smoothstep(0.965, 1.0, r));\n"
-            + "  float wave = 0.55 + 0.45 * sin(ang * 3.0 + uPhase * 2.0);\n"
-            + "  float cr = 0.5 + 0.5 * cos(ang + uPhase);\n"
-            + "  float cg = 0.5 + 0.5 * cos(ang + uPhase + 2.094);\n"
-            + "  float cb = 0.5 + 0.5 * cos(ang + uPhase + 4.188);\n"
-            + "  float3 irid = float3(cr, cg, cb);\n"
-            + "  float3 warm = float3(1.0, 0.45, 0.16);\n"
-            + "  float3 cool = float3(0.95, 0.25, 0.22);\n"
-            + "  float3 rimTint = mix(irid, mix(warm, cool, clamp(uAlert * 1.1 - 0.35, 0.0, 1.0)), uAlert);\n"
-            + "  float rimGlow = band * (0.34 + 0.22 * wave);\n"
-            + "  float crescent = (1.0 - smoothstep(0.12, 0.62, length(p - float2(-0.36, -0.42)))) * inside * 0.26;\n"
-            + "  float pearl = (1.0 - smoothstep(0.0, 0.20, length(p - float2(-0.42, -0.47)))) * inside * 0.34;\n"
-            + "  float sheen = (1.0 - smoothstep(0.15, 0.72, length(p - float2(-0.25, -0.32)))) * inside * 0.07;\n"
-            + "  float whiteMix = clamp(crescent + pearl + sheen, 0.0, 1.0);\n"
-            + "  float3 col = mix(rimTint, float3(1.0, 1.0, 1.0), whiteMix);\n"
-            + "  float alpha = clamp(rimGlow + whiteMix, 0.0, 0.82) * inside;\n"
-            + "  return half4(col * alpha, alpha);\n"
-            + "}\n";
 
     private State state = State.IDLE;
 
@@ -105,43 +66,44 @@ public class JellyOrbView extends View {
     private boolean screenInteractive = true;
     private long lastFrameMs = 0L;
     private float animTime = 0f;
-    private float rimPhase = 0f;
-    private float rimSpeed = (float) (Math.PI * 2.0 / 12.0);
+    private float glintPhase = 0f;
     private float alertMix = 0f;
     private float doneStartTime = -10f;
     private ValueAnimator autoReturnAnimator;
 
     private float radius = 0f;
+    private float bezelWidth = 0f;
+    private float innerRadius = 0f;
 
     private final Path orbPath = new Path();
+    private final Path innerPath = new Path();
     private final Path starPath = new Path();
+    private final Path reflectionPath = new Path();
     private final RectF arcRect = new RectF();
+    private final RectF reflectionRect = new RectF();
 
     private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bodyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint vignettePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint rimGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint alertPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint alertGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint bouncePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint glassOverlayPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint starBloomBluePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint starBloomAmberPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint starCorePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint starEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bezelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bezelRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bezelShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint reflectionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint reflectionEdgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint alertAuraPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint starGlowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint starPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint starRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint doneRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    private Shader rimShader;
-    private Shader alertSweepShader;
-    private Shader alertGlowAmberShader;
-    private Shader alertGlowCrimsonShader;
-    private Shader specularFadeShader;
-    private Shader glassFallbackShader;
-    private Shader glassAgslShader;
-    private boolean glassAgslTried = false;
-    private boolean glassAgslReady = false;
+    private Shader bodyShader;
+    private Shader vignetteShader;
+    private Shader bezelShader;
+    private Shader starShader;
+    private Shader starGlowShader;
+    private Shader alertAuraShader;
+    private Shader reflectionShader;
 
     public JellyOrbView(Context context) {
         super(context);
@@ -166,24 +128,21 @@ public class JellyOrbView extends View {
         shadowPaint.setStyle(Paint.Style.FILL);
         bodyPaint.setStyle(Paint.Style.FILL);
         vignettePaint.setStyle(Paint.Style.FILL);
-        rimPaint.setStyle(Paint.Style.STROKE);
-        rimPaint.setStrokeCap(Paint.Cap.ROUND);
-        rimGlowPaint.setStyle(Paint.Style.STROKE);
-        rimGlowPaint.setStrokeCap(Paint.Cap.ROUND);
-        alertPaint.setStyle(Paint.Style.STROKE);
-        alertPaint.setStrokeCap(Paint.Cap.ROUND);
-        alertGlowPaint.setStyle(Paint.Style.STROKE);
-        alertGlowPaint.setStrokeCap(Paint.Cap.ROUND);
-        highlightPaint.setStyle(Paint.Style.STROKE);
-        highlightPaint.setStrokeCap(Paint.Cap.ROUND);
-        bouncePaint.setStyle(Paint.Style.STROKE);
-        bouncePaint.setStrokeCap(Paint.Cap.ROUND);
-        glassOverlayPaint.setStyle(Paint.Style.FILL);
-        starBloomBluePaint.setStyle(Paint.Style.FILL);
-        starBloomAmberPaint.setStyle(Paint.Style.FILL);
-        starCorePaint.setStyle(Paint.Style.FILL);
-        starEdgePaint.setStyle(Paint.Style.STROKE);
-        starEdgePaint.setStrokeJoin(Paint.Join.ROUND);
+        bezelPaint.setStyle(Paint.Style.STROKE);
+        bezelPaint.setStrokeCap(Paint.Cap.ROUND);
+        bezelRimPaint.setStyle(Paint.Style.STROKE);
+        bezelShadowPaint.setStyle(Paint.Style.STROKE);
+        glintPaint.setStyle(Paint.Style.STROKE);
+        glintPaint.setStrokeCap(Paint.Cap.ROUND);
+        reflectionPaint.setStyle(Paint.Style.FILL);
+        reflectionEdgePaint.setStyle(Paint.Style.STROKE);
+        reflectionEdgePaint.setStrokeCap(Paint.Cap.ROUND);
+        alertAuraPaint.setStyle(Paint.Style.FILL);
+        starGlowPaint.setStyle(Paint.Style.FILL);
+        starPaint.setStyle(Paint.Style.FILL);
+        starRimPaint.setStyle(Paint.Style.STROKE);
+        starRimPaint.setStrokeJoin(Paint.Join.ROUND);
+        starRimPaint.setStrokeCap(Paint.Cap.ROUND);
         doneRingPaint.setStyle(Paint.Style.STROKE);
         doneRingPaint.setStrokeCap(Paint.Cap.ROUND);
     }
@@ -199,10 +158,10 @@ public class JellyOrbView extends View {
             newState = State.IDLE;
         }
         if (newState == state) {
+            if (newState == State.DONE) {
+                doneStartTime = animTime;
+            }
             if (newState == State.DONE || newState == State.ERROR) {
-                if (newState == State.DONE) {
-                    doneStartTime = animTime;
-                }
                 scheduleAutoReturn(newState);
             }
             invalidate();
@@ -340,10 +299,9 @@ public class JellyOrbView extends View {
                 targetSpeed = (float) (Math.PI * 2.0 / 12.0);
                 break;
         }
-        rimSpeed += (targetSpeed - rimSpeed) * Math.min(1f, dt * 5f);
-        rimPhase += dt * rimSpeed;
-        if (rimPhase > (float) (Math.PI * 2.0)) {
-            rimPhase -= (float) (Math.PI * 2.0);
+        glintPhase += dt * targetSpeed;
+        if (glintPhase > (float) (Math.PI * 2.0)) {
+            glintPhase -= (float) (Math.PI * 2.0);
         }
         float targetAlert = (state == State.SAFETY_ALERT || state == State.ERROR) ? 1f : 0f;
         alertMix += (targetAlert - alertMix) * Math.min(1f, dt * 7f);
@@ -389,10 +347,14 @@ public class JellyOrbView extends View {
         super.onSizeChanged(w, h, oldw, oldh);
         float half = Math.min(w, h) * 0.5f;
         // Body diameter is ~0.80 * window (~67dp inside the 84dp overlay),
-        // leaving room for the ambient shadow and chromatic outer glow.
+        // leaving room for the ambient shadow.
         radius = half * 0.80f;
+        bezelWidth = Math.min(dp(3.8f), radius * 0.15f);
+        innerRadius = Math.max(1f, radius - bezelWidth * 0.92f);
         orbPath.reset();
         orbPath.addCircle(0f, 0f, radius, Path.Direction.CW);
+        innerPath.reset();
+        innerPath.addCircle(0f, 0f, innerRadius - bezelWidth * 0.35f, Path.Direction.CW);
         buildShaders();
     }
 
@@ -400,84 +362,63 @@ public class JellyOrbView extends View {
         if (radius <= 0f) {
             return;
         }
-        // Layer 1: soft diffused dark ambient drop shadow beneath the sphere.
+
+        // 1. Soft diffused drop shadow beneath the sphere.
         shadowPaint.setShader(new RadialGradient(
-                0f, 0f, radius * 1.12f,
-                new int[]{0x99000000, 0x66000000, 0x00000000},
-                new float[]{0.00f, 0.58f, 1.00f}, Shader.TileMode.CLAMP));
+                0f, 0f, radius * 1.10f,
+                new int[]{0x99000000, 0x55000000, 0x00000000},
+                new float[]{0.00f, 0.62f, 1.00f}, Shader.TileMode.CLAMP));
 
-        // Layer 2: deep obsidian metallic glass body, off-center top-left light.
-        bodyPaint.setShader(new RadialGradient(
-                -radius * 0.30f, -radius * 0.34f, radius * 1.72f,
-                new int[]{0xFF222938, 0xFF111622, 0xFF070A10},
-                new float[]{0.00f, 0.54f, 1.00f}, Shader.TileMode.CLAMP));
+        // 2. Smoky reflective mercury glass interior.
+        bodyShader = new RadialGradient(
+                -radius * 0.28f, -radius * 0.34f, radius * 1.62f,
+                new int[]{0xFF6B7280, 0xFF374151, 0xFF111827},
+                new float[]{0.00f, 0.52f, 1.00f}, Shader.TileMode.CLAMP);
+        bodyPaint.setShader(bodyShader);
 
-        vignettePaint.setShader(new RadialGradient(
-                0f, 0f, radius,
-                new int[]{0x00000000, 0x22000000, 0x73000000},
-                new float[]{0.46f, 0.78f, 1.00f}, Shader.TileMode.CLAMP));
+        vignetteShader = new RadialGradient(
+                0f, 0f, innerRadius,
+                new int[]{0x00000000, 0x1F000000, 0x66000000},
+                new float[]{0.48f, 0.80f, 1.00f}, Shader.TileMode.CLAMP);
+        vignettePaint.setShader(vignetteShader);
 
-        // Layer 3: iridescent chromatic rim refraction.
-        rimShader = new SweepGradient(0f, 0f, RIM_COLORS, RIM_POSITIONS);
-        alertSweepShader = new SweepGradient(0f, 0f,
-                ALERT_SWEEP_COLORS, ALERT_SWEEP_POSITIONS);
-        alertGlowAmberShader = new RadialGradient(
-                0f, 0f, radius * 1.30f,
-                new int[]{0x88F97316, 0x33FB923C, 0x00000000},
-                new float[]{0.62f, 0.84f, 1.00f}, Shader.TileMode.CLAMP);
-        alertGlowCrimsonShader = new RadialGradient(
-                0f, 0f, radius * 1.30f,
-                new int[]{0x88EF4444, 0x33F97316, 0x00000000},
-                new float[]{0.62f, 0.84f, 1.00f}, Shader.TileMode.CLAMP);
+        // 3. Mirror-polished silver-chrome bezel sweep.
+        bezelShader = new SweepGradient(0f, 0f,
+                CHROME_SWEEP_COLORS, CHROME_SWEEP_POSITIONS);
+        bezelPaint.setShader(bezelShader);
 
-        // Layer 4: white top-left glossy fade (#FFFFFF 65% -> 0%).
-        specularFadeShader = new LinearGradient(
-                0f, -radius * 0.95f, 0f, radius * 0.10f,
-                new int[]{0xA6FFFFFF, 0x4DFFFFFF, 0x00FFFFFF},
+        // 4. Subtle curved top reflection band on the glass dome.
+        reflectionShader = new LinearGradient(
+                0f, -innerRadius * 0.92f, 0f, -innerRadius * 0.10f,
+                new int[]{0x66FFFFFF, 0x2EFFFFFF, 0x00FFFFFF},
                 new float[]{0.00f, 0.55f, 1.00f}, Shader.TileMode.CLAMP);
+        reflectionPaint.setShader(reflectionShader);
 
-        // Near-identical Canvas fallback for the AGSL chromatic glass highlight.
-        glassFallbackShader = new RadialGradient(
-                -radius * 0.34f, -radius * 0.40f, radius * 1.30f,
-                new int[]{0x59FFFFFF, 0x2EFFFFFF, 0x14BAE6FD,
-                        0x16FB923C, 0x00FFFFFF},
-                new float[]{0.00f, 0.30f, 0.58f, 0.80f, 1.00f},
+        // 5. Star diagonal coral-orange -> white -> electric-blue gradient.
+        float r = starReach();
+        starShader = new LinearGradient(
+                -r, -r, r, r,
+                new int[]{0xFFFF5E3A, 0xFFFF9A5A, 0xFFFDBA74,
+                        0xFFFFFFFF, 0xFF60A5FA, 0xFF2563EB},
+                new float[]{0.00f, 0.17f, 0.34f, 0.50f, 0.68f, 0.88f},
                 Shader.TileMode.CLAMP);
+        starPaint.setShader(starShader);
 
-        // Layer 5: dual chromatic bloom + white-to-ice-blue star core.
-        float starR = radius * 0.56f;
-        starBloomBluePaint.setShader(new RadialGradient(
-                -radius * 0.04f, -radius * 0.04f, starR * 1.55f,
-                new int[]{0xAA38BDF8, 0x5538BDF8, 0x002563EB},
-                new float[]{0.00f, 0.50f, 1.00f}, Shader.TileMode.CLAMP));
-        starBloomAmberPaint.setShader(new RadialGradient(
-                radius * 0.05f, radius * 0.05f, starR * 1.45f,
-                new int[]{0x88FB923C, 0x44FB923C, 0x00FB923C},
-                new float[]{0.00f, 0.50f, 1.00f}, Shader.TileMode.CLAMP));
-        starCorePaint.setShader(new RadialGradient(
-                0f, 0f, starR * 1.02f,
-                new int[]{0xFFFFFFFF, 0xFFE0F2FE, 0xFFBAE6FD},
-                new float[]{0.00f, 0.48f, 1.00f}, Shader.TileMode.CLAMP));
-        starEdgePaint.setColor(0xD8FFFFFF);
+        starGlowShader = new RadialGradient(
+                0f, 0f, r * 1.65f,
+                new int[]{0x55FFFFFF, 0x30FF9A5A, 0x1860A5FA, 0x00000000},
+                new float[]{0.00f, 0.38f, 0.68f, 1.00f}, Shader.TileMode.CLAMP);
+        starGlowPaint.setShader(starGlowShader);
 
-        ensureAgslGlass();
+        alertAuraShader = new RadialGradient(
+                0f, 0f, radius * 1.28f,
+                new int[]{0x88F97316, 0x33FB923C, 0x00000000},
+                new float[]{0.64f, 0.84f, 1.00f}, Shader.TileMode.CLAMP);
     }
 
-    private void ensureAgslGlass() {
-        if (glassAgslReady || glassAgslTried) {
-            return;
-        }
-        glassAgslTried = true;
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return;
-        }
-        try {
-            glassAgslShader = Api33Glass.create(GLASS_AGSL);
-            glassAgslReady = glassAgslShader != null;
-        } catch (Throwable ignored) {
-            glassAgslShader = null;
-            glassAgslReady = false;
-        }
+    private float starReach() {
+        // Star occupies ~42% of the orb diameter.
+        return Math.max(0.5f, radius * 0.42f);
     }
 
     // --------------------------------------------------------------- drawing
@@ -489,7 +430,7 @@ public class JellyOrbView extends View {
         }
         float cx = getWidth() * 0.5f;
         float cy = getHeight() * 0.5f;
-        float starR = radius * 0.56f;
+        float starR = starReach();
 
         float doneProgress = -1f;
         if (state == State.DONE) {
@@ -516,90 +457,96 @@ public class JellyOrbView extends View {
         int save = canvas.save();
         canvas.translate(cx, cy);
 
-        // Outer warm alert aura (sits behind the glass, visible on any app).
+        // Warm alert aura sits behind the chrome orb on risky/error states.
         if (alertMix > 0.01f) {
-            alertGlowPaint.setShader(state == State.ERROR
-                    ? alertGlowCrimsonShader : alertGlowAmberShader);
-            alertGlowPaint.setAlpha(clampInt((int) (185f * alertMix), 0, 255));
-            canvas.drawCircle(0f, 0f, radius * 1.30f, alertGlowPaint);
+            alertAuraPaint.setShader(alertAuraShader);
+            alertAuraPaint.setAlpha(clampInt((int) (175f * alertMix), 0, 255));
+            canvas.drawCircle(0f, 0f, radius * 1.28f, alertAuraPaint);
         }
 
         // Layer 1: outer ambient drop shadow.
         canvas.save();
         canvas.translate(0f, radius * 0.075f);
-        shadowPaint.setAlpha(210);
-        canvas.drawCircle(0f, 0f, radius * 1.12f, shadowPaint);
+        shadowPaint.setAlpha(205);
+        canvas.drawCircle(0f, 0f, radius * 1.10f, shadowPaint);
         canvas.restore();
 
-        // Layer 2: dark metallic glass sphere.
+        // Layer 2: smoky reflective mercury glass dome.
         bodyPaint.setAlpha(255);
         canvas.drawPath(orbPath, bodyPaint);
-        canvas.save();
-        canvas.clipPath(orbPath);
-        vignettePaint.setAlpha(255);
-        canvas.drawCircle(0f, 0f, radius, vignettePaint);
 
-        // Layer 3: animated iridescent chromatic rim refraction (inset bevel).
-        float rimStroke = Math.min(dp(2.5f), radius * 0.14f);
-        float rimRadius = radius - rimStroke * 0.72f;
-        rimGlowPaint.setShader(rimShader);
-        rimGlowPaint.setStrokeWidth(rimStroke * 2.55f);
-        rimGlowPaint.setAlpha(clampInt((int) (54f + 26f * Math.max(0f, starPulse)), 0, 255));
         canvas.save();
-        canvas.rotate((float) Math.toDegrees(rimPhase), 0f, 0f);
-        canvas.drawCircle(0f, 0f, rimRadius, rimGlowPaint);
-        rimPaint.setShader(rimShader);
-        rimPaint.setStrokeWidth(rimStroke);
-        rimPaint.setAlpha(240);
-        canvas.drawCircle(0f, 0f, rimRadius, rimPaint);
+        canvas.clipPath(innerPath);
+
+        // Inner vignette for depth.
+        vignettePaint.setAlpha(255);
+        canvas.drawCircle(0f, 0f, innerRadius, vignettePaint);
+
+        // Subtle curved top reflection band following the glass curvature.
+        reflectionPath.reset();
+        reflectionRect.set(-innerRadius * 0.78f, -innerRadius * 0.84f,
+                innerRadius * 0.78f, -innerRadius * 0.12f);
+        reflectionPath.addOval(reflectionRect, Path.Direction.CW);
+        reflectionPaint.setAlpha(205);
+        canvas.drawPath(reflectionPath, reflectionPaint);
+
+        // Fine bright lower rim bounce inside the glass.
+        reflectionEdgePaint.setColor(0x40E5E7EB);
+        reflectionEdgePaint.setStrokeWidth(Math.max(dp(0.8f), radius * 0.035f));
+        float bInset = reflectionEdgePaint.getStrokeWidth() * 0.6f;
+        arcRect.set(-innerRadius + bInset, -innerRadius + bInset,
+                innerRadius - bInset, innerRadius - bInset);
+        canvas.drawArc(arcRect, 22f, 70f, false, reflectionEdgePaint);
+
+        canvas.restore(); // end inner glass clip
+
+        // Layer 3: mirror-polished silver-chrome bezel ring.
+        float bezelRadius = Math.max(1f, radius - bezelWidth * 0.5f);
+        // Dark outline under the bezel for crisp separation from any wallpaper.
+        bezelShadowPaint.setColor(0xCC0B1220);
+        bezelShadowPaint.setStrokeWidth(bezelWidth + dp(1.2f));
+        canvas.drawCircle(0f, 0f, bezelRadius, bezelShadowPaint);
+
+        canvas.save();
+        canvas.rotate((float) Math.toDegrees(glintPhase * 0.25f), 0f, 0f);
+        bezelPaint.setShader(bezelShader);
+        bezelPaint.setStrokeWidth(bezelWidth);
+        bezelPaint.setAlpha(255);
+        canvas.drawCircle(0f, 0f, bezelRadius, bezelPaint);
         canvas.restore();
 
-        // Warm amber / crimson alert rim glow over the glass bevel.
+        // Crisp outer rim highlight.
+        bezelRimPaint.setColor(0xCCF8FAFC);
+        bezelRimPaint.setStrokeWidth(Math.max(dp(0.55f), dp(0.7f)));
+        canvas.drawCircle(0f, 0f, radius - bezelRimPaint.getStrokeWidth() * 0.5f, bezelRimPaint);
+
+        // Only two ultra-subtle hairline chromatic glints on specular edges.
+        // Never a full rainbow ring.
+        float glintAlpha = 0.55f + 0.45f * (0.5f + 0.5f
+                * (float) Math.sin(glintPhase * 2.2f));
+        float glintStroke = Math.max(dp(0.7f), dp(0.9f));
+        glintPaint.setStrokeWidth(glintStroke);
+
+        // Tiny amber fleck on the top-left specular edge.
+        glintPaint.setColor(0xFFFB923C);
+        glintPaint.setAlpha(clampInt((int) (115f * glintAlpha), 0, 255));
+        arcRect.set(-bezelRadius, -bezelRadius, bezelRadius, bezelRadius);
+        canvas.drawArc(arcRect, 214f, 14f, false, glintPaint);
+
+        // Tiny cyan fleck on the bottom-right specular edge.
+        glintPaint.setColor(0xFF38BDF8);
+        glintPaint.setAlpha(clampInt((int) (120f * glintAlpha), 0, 255));
+        canvas.drawArc(arcRect, 42f, 13f, false, glintPaint);
+
+        // Alert ring tint (warm, only in SAFETY_ALERT / ERROR states).
         if (alertMix > 0.01f) {
-            float alertStroke = Math.min(dp(2.8f), radius * 0.16f);
-            alertGlowPaint.setShader(alertSweepShader);
-            alertGlowPaint.setStrokeWidth(alertStroke * 2.8f);
-            alertGlowPaint.setAlpha(clampInt((int) (120f * alertMix), 0, 255));
-            canvas.save();
-            canvas.rotate((float) Math.toDegrees(rimPhase * 0.82f), 0f, 0f);
-            canvas.drawCircle(0f, 0f, rimRadius, alertGlowPaint);
-            alertPaint.setShader(alertSweepShader);
-            alertPaint.setStrokeWidth(alertStroke);
-            alertPaint.setAlpha(clampInt((int) (250f * alertMix), 0, 255));
-            canvas.drawCircle(0f, 0f, rimRadius, alertPaint);
-            canvas.restore();
+            glintPaint.setColor(0xFFF97316);
+            glintPaint.setAlpha(clampInt((int) (190f * alertMix), 0, 255));
+            glintPaint.setStrokeWidth(Math.max(dp(1.2f), bezelWidth * 0.55f));
+            canvas.drawCircle(0f, 0f, bezelRadius, glintPaint);
         }
 
-        // Layer 4: crisp top-left specular crescent + bottom-right bounce rim.
-        highlightPaint.setShader(specularFadeShader);
-        highlightPaint.setStrokeWidth(Math.max(dp(1.4f), radius * 0.115f));
-        float inset = highlightPaint.getStrokeWidth() * 0.55f;
-        arcRect.set(-radius + inset, -radius + inset, radius - inset, radius - inset);
-        highlightPaint.setAlpha(255);
-        canvas.drawArc(arcRect, 198f, 58f, false, highlightPaint);
-
-        bouncePaint.setColor(0xFF93C5FD);
-        bouncePaint.setAlpha(89); // 35% alpha
-        bouncePaint.setStrokeWidth(Math.max(dp(0.9f), radius * 0.045f));
-        float bInset = bouncePaint.getStrokeWidth() * 0.60f;
-        arcRect.set(-radius + bInset, -radius + bInset,
-                radius - bInset, radius - bInset);
-        canvas.drawArc(arcRect, 18f, 72f, false, bouncePaint);
-
-        // Android 13+ AGSL RuntimeShader glass highlight, or Canvas fallback.
-        if (glassAgslReady && glassAgslShader != null
-                && updateAgslGlass(radius, rimPhase, alertMix)) {
-            glassOverlayPaint.setShader(glassAgslShader);
-            glassOverlayPaint.setAlpha(255);
-            canvas.drawCircle(0f, 0f, radius, glassOverlayPaint);
-        } else {
-            glassOverlayPaint.setShader(glassFallbackShader);
-            glassOverlayPaint.setAlpha(clampInt((int) (168f + 28f * doneEnvelope), 0, 255));
-            canvas.drawCircle(0f, 0f, radius, glassOverlayPaint);
-        }
-        canvas.restore(); // end orb clip
-
-        // Layer 5: centered glowing 4-point AI star.
+        // Layer 4: plump softly rounded-tip 4-point star with soft outer glow.
         float scale = 1f;
         if (isListening) {
             scale += 0.035f + 0.035f * starPulse;
@@ -611,46 +558,35 @@ public class JellyOrbView extends View {
             scale += 0.012f * (float) Math.sin(animTime * 1.5f);
         }
         if (doneEnvelope > 0f) {
-            scale += 0.28f * doneEnvelope;
+            scale += 0.20f * doneEnvelope;
         }
         float glowPulse = isListening
                 ? 0.72f + 0.28f * (0.5f + 0.5f * starPulse)
                 : (isThinking ? 0.78f + 0.22f * (0.5f + 0.5f * starPulse) : 0.76f);
         if (doneEnvelope > 0f) {
-            glowPulse = Math.min(1.6f, glowPulse + 0.75f * doneEnvelope);
+            glowPulse = Math.min(1.5f, glowPulse + 0.55f * doneEnvelope);
         }
 
-        int bloomAlpha = clampInt((int) (195f * glowPulse), 0, 255);
-        starBloomBluePaint.setAlpha(bloomAlpha);
-        canvas.drawCircle(0f, 0f, starR * 1.62f, starBloomBluePaint);
-        starBloomAmberPaint.setAlpha(clampInt((int) (150f * glowPulse), 0, 255));
-        canvas.drawCircle(0f, 0f, starR * 1.52f, starBloomAmberPaint);
+        starGlowPaint.setAlpha(clampInt((int) (150f * glowPulse), 0, 255));
+        canvas.drawCircle(0f, 0f, starR * 1.65f * scale, starGlowPaint);
 
         buildStarPath(starR * scale);
-        starCorePaint.setAlpha(255);
-        canvas.drawPath(starPath, starCorePaint);
-        starEdgePaint.setStrokeWidth(Math.max(dp(0.55f), radius * 0.025f));
-        starEdgePaint.setAlpha(clampInt((int) (150f + 80f * glowPulse), 0, 255));
-        canvas.drawPath(starPath, starEdgePaint);
-        if (doneEnvelope > 0.02f) {
-            starEdgePaint.setStrokeWidth(Math.max(dp(1f), radius * 0.05f));
-            starEdgePaint.setColor(0xFFE0F2FE);
-            starEdgePaint.setAlpha(clampInt((int) (210f * doneEnvelope), 0, 255));
-            canvas.drawPath(starPath, starEdgePaint);
-        }
+        starPaint.setAlpha(255);
+        canvas.drawPath(starPath, starPaint);
+        starRimPaint.setStrokeWidth(Math.max(dp(0.45f), radius * 0.018f));
+        starRimPaint.setColor(0x90FFFFFF);
+        starRimPaint.setAlpha(clampInt((int) (110f + 70f * glowPulse), 0, 255));
+        canvas.drawPath(starPath, starRimPaint);
 
         // DONE burst ring ripple radiating outward.
         if (doneProgress >= 0f && doneProgress <= 1f) {
             float eased = 1f - (1f - doneProgress) * (1f - doneProgress);
-            float ringR = radius * (0.72f + 0.62f * eased);
-            int alpha = clampInt((int) (225f * (1f - doneProgress)), 0, 255);
-            doneRingPaint.setColor(doneProgress < 0.45f ? 0xFFE0F2FE : 0xFF67E8F9);
+            float ringR = radius * (0.70f + 0.58f * eased);
+            int alpha = clampInt((int) (215f * (1f - doneProgress)), 0, 255);
+            doneRingPaint.setColor(0xFFE0F2FE);
             doneRingPaint.setAlpha(alpha);
             doneRingPaint.setStrokeWidth(Math.max(dp(1f),
-                    dp(2.4f) * (1f - doneProgress * 0.55f)));
-            canvas.drawCircle(0f, 0f, ringR, doneRingPaint);
-            doneRingPaint.setAlpha(clampInt(alpha / 3, 0, 255));
-            doneRingPaint.setStrokeWidth(dp(5f) * (1f - doneProgress * 0.5f));
+                    dp(2.2f) * (1f - doneProgress * 0.55f)));
             canvas.drawCircle(0f, 0f, ringR, doneRingPaint);
         }
 
@@ -659,54 +595,34 @@ public class JellyOrbView extends View {
 
     private void buildStarPath(float reach) {
         float r = Math.max(0.5f, reach);
-        float c = r * 0.16f;
+        // Plump, softly rounded-tip 4-point star. Control points sit farther out
+        // from the centre than a spiky star so the arms feel full and rounded.
+        float c = r * 0.34f;
+        float round = r * 0.055f;
         starPath.reset();
-        starPath.moveTo(0f, -r);
-        starPath.cubicTo(0f, -c, c, 0f, r, 0f);
-        starPath.cubicTo(c, 0f, 0f, c, 0f, r);
-        starPath.cubicTo(0f, c, -c, 0f, -r, 0f);
-        starPath.cubicTo(-c, 0f, 0f, -c, 0f, -r);
+
+        // Top tip -> right tip
+        starPath.moveTo(0f, -r + round);
+        starPath.quadTo(0f, -r, round * 0.7f, -r + round * 0.3f);
+        starPath.cubicTo(c * 0.55f, -r * 0.42f, r * 0.42f, -c * 0.55f,
+                r - round * 0.3f, -round * 0.7f);
+        starPath.quadTo(r, 0f, r - round * 0.3f, round * 0.7f);
+
+        // Right tip -> bottom tip
+        starPath.cubicTo(r * 0.42f, c * 0.55f, c * 0.55f, r * 0.42f,
+                round * 0.7f, r - round * 0.3f);
+        starPath.quadTo(0f, r, -round * 0.7f, r - round * 0.3f);
+
+        // Bottom tip -> left tip
+        starPath.cubicTo(-c * 0.55f, r * 0.42f, -r * 0.42f, c * 0.55f,
+                -r + round * 0.3f, round * 0.7f);
+        starPath.quadTo(-r, 0f, -r + round * 0.3f, -round * 0.7f);
+
+        // Left tip -> top tip
+        starPath.cubicTo(-r * 0.42f, -c * 0.55f, -c * 0.55f, -r * 0.42f,
+                -round * 0.7f, -r + round * 0.3f);
+        starPath.quadTo(0f, -r, 0f, -r + round);
         starPath.close();
-    }
-
-    private boolean updateAgslGlass(float r, float phase, float alert) {
-        if (!glassAgslReady || glassAgslShader == null) {
-            return false;
-        }
-        try {
-            Api33Glass.update(glassAgslShader, r, phase, alert);
-            return true;
-        } catch (Throwable ignored) {
-            glassAgslReady = false;
-            return false;
-        }
-    }
-
-    /**
-     * Isolates the Android 13+ RuntimeShader reference so the class loads and
-     * runs unchanged on older Android versions with the Canvas fallback.
-     */
-    private static final class Api33Glass {
-        static Shader create(String agsl) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                return null;
-            }
-            RuntimeShader shader = new RuntimeShader(agsl);
-            shader.setFloatUniform("uRadius", 1f);
-            shader.setFloatUniform("uPhase", 0f);
-            shader.setFloatUniform("uAlert", 0f);
-            return shader;
-        }
-
-        static void update(Shader shader, float radius, float phase, float alert) {
-            if (!(shader instanceof RuntimeShader)) {
-                return;
-            }
-            RuntimeShader rs = (RuntimeShader) shader;
-            rs.setFloatUniform("uRadius", radius);
-            rs.setFloatUniform("uPhase", phase);
-            rs.setFloatUniform("uAlert", alert);
-        }
     }
 
     // ---------------------------------------------------------------- helpers

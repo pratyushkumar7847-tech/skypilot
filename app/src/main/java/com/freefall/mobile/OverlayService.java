@@ -9,6 +9,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -36,6 +37,7 @@ import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.service.quicksettings.TileService;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -89,7 +91,14 @@ public class OverlayService extends Service {
     private static final int PEEK_HEIGHT_DP = 52;
     public static final String ACTION_PREVIEW_STATE = "com.freefall.mobile.action.PREVIEW_STATE";
     public static final String ACTION_STOP_MIC = "com.freefall.mobile.action.STOP_MIC";
+    public static final String ACTION_START_LIVE = "com.freefall.mobile.action.START_LIVE";
+    public static final String ACTION_STOP_LIVE = "com.freefall.mobile.action.STOP_LIVE";
     public static final String EXTRA_ORB_STATE = "orb_state";
+    public static final String EXTRA_MEDIA_PROJECTION_RESULT_CODE = "mp_result_code";
+    public static final String EXTRA_MEDIA_PROJECTION_DATA = "mp_data";
+
+    private static volatile OverlayService activeInstance;
+    private static volatile boolean serviceRunning = false;
 
     private WindowManager windowManager;
     private JellyOrbView bubble;
@@ -131,6 +140,13 @@ public class OverlayService extends Service {
     private int edgeMargin;
     private int screenWidth;
     private int screenHeight;
+    private GeminiLiveEngine liveEngine;
+    private ScreenStreamCapturer streamCapturer;
+    private boolean liveModeActive = false;
+
+    public static boolean isRunning() {
+        return serviceRunning;
+    }
 
     private final Runnable restartListeningRunnable = () -> {
         if (!isPinnedOrSessionActive() || listening || speaking || actionRunning
@@ -151,6 +167,10 @@ public class OverlayService extends Service {
         @Override
         public void run() {
             if (!micPinnedOn) {
+                return;
+            }
+            if (liveModeActive) {
+                mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
                 return;
             }
             boolean busy = speaking || isVoiceSpeaking() || actionRunning
@@ -189,6 +209,9 @@ public class OverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
+        serviceRunning = true;
+        requestTileRefresh();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         bubbleSize = dp(84);
         edgeMargin = dp(6);
@@ -209,6 +232,23 @@ public class OverlayService extends Service {
         }
         if (intent != null && ACTION_STOP_MIC.equals(intent.getAction())) {
             stopListeningSession();
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_START_LIVE.equals(intent.getAction())) {
+            int resultCode = intent.getIntExtra(EXTRA_MEDIA_PROJECTION_RESULT_CODE, 0);
+            Intent consentData;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                consentData = intent.getParcelableExtra(EXTRA_MEDIA_PROJECTION_DATA, Intent.class);
+            } else {
+                consentData = intent.getParcelableExtra(EXTRA_MEDIA_PROJECTION_DATA);
+            }
+            startLiveMode(resultCode, consentData);
+            return START_STICKY;
+        }
+        if (intent != null && ACTION_STOP_LIVE.equals(intent.getAction())) {
+            Prefs.setLiveVideoMode(this, false);
+            stopLiveModeInternal(liveModeActive && micPinnedOn);
+            requestTileRefresh();
             return START_STICKY;
         }
         if (intent != null && ACTION_PREVIEW_STATE.equals(intent.getAction())) {
@@ -249,10 +289,17 @@ public class OverlayService extends Service {
                 updateBubbleLayout();
             }
         }
+        PointerOverlay.onDisplayChanged();
+        InkOverlay.onDisplayChanged();
+        if (liveEngine != null) {
+            liveEngine.refreshScreenSize();
+        }
     }
 
     @Override
     public void onDestroy() {
+        stopLiveModeInternal(false);
+        InkOverlay.hideNow();
         abortActiveAgent();
         PointerOverlay.hideNow();
         confirmPending = false;
@@ -295,6 +342,11 @@ public class OverlayService extends Service {
             bubble = null;
         }
         mainHandler.removeCallbacksAndMessages(null);
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        serviceRunning = false;
+        requestTileRefresh();
         super.onDestroy();
     }
 
@@ -314,7 +366,7 @@ public class OverlayService extends Service {
         }
     }
 
-    private void startAsForeground() {
+    private Notification buildNotification() {
         Intent open = new Intent(this, MainActivity.class);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -329,18 +381,31 @@ public class OverlayService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
-        Notification notification = builder
+        return builder
                 .setSmallIcon(R.drawable.ic_stat)
                 .setContentTitle("SkyPilot")
-                .setContentText("Tap the SkyPilot orb to talk")
+                .setContentText(liveModeActive
+                        ? "Live video mode active - tap orb to stop"
+                        : "Tap the SkyPilot orb to talk")
                 .setContentIntent(pi)
                 .addAction(stopAction)
                 .setOngoing(true)
                 .build();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+    }
+
+    private int foregroundTypes(boolean withProjection) {
+        int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        if (withProjection) {
+            types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+        }
+        return types;
+    }
+
+    private void startAsForeground() {
+        Notification notification = buildNotification();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                startForeground(NOTIFICATION_ID, notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                startForeground(NOTIFICATION_ID, notification, foregroundTypes(false));
                 return;
             } catch (Exception e) {
                 Log.w(TAG, "typed startForeground failed, retrying safely", e);
@@ -350,6 +415,26 @@ public class OverlayService extends Service {
             startForeground(NOTIFICATION_ID, notification);
         } catch (Exception e) {
             Log.e(TAG, "startForeground failed", e);
+        }
+    }
+
+    private void updateForegroundTypes(boolean withProjection) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return;
+        }
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification(),
+                    foregroundTypes(withProjection));
+        } catch (Exception e) {
+            Log.w(TAG, "could not update foreground service type", e);
+        }
+    }
+
+    private void requestTileRefresh() {
+        try {
+            TileService.requestListeningState(this,
+                    new ComponentName(this, SkyPilotTileService.class));
+        } catch (Throwable ignored) {
         }
     }
 
@@ -534,7 +619,7 @@ public class OverlayService extends Service {
             untuckOrb(true);
             return;
         }
-        if (micPinnedOn || sessionActive) {
+        if (liveModeActive || micPinnedOn || sessionActive) {
             stopListeningSession();
             return;
         }
@@ -574,6 +659,10 @@ public class OverlayService extends Service {
      * STOP MIC action. This is one of the only places that clears micPinnedOn.
      */
     private void stopListeningSession() {
+        if (liveModeActive) {
+            Prefs.setLiveVideoMode(this, false);
+        }
+        stopLiveModeInternal(false);
         abortActiveAgent();
         boolean wasContinuous = continuousListening;
         boolean wasDictation = dictationMode;
@@ -615,7 +704,7 @@ public class OverlayService extends Service {
     }
 
     private void startListening(boolean announce) {
-        if (!isPinnedOrSessionActive()) {
+        if (!isPinnedOrSessionActive() || liveModeActive) {
             return;
         }
         if (listening || speaking || actionRunning
@@ -726,6 +815,9 @@ public class OverlayService extends Service {
     }
 
     private void continueAfterTurn(long delayMs) {
+        if (liveModeActive) {
+            return;
+        }
         if (isPinnedOrSessionActive()) {
             if (micPinnedOn) {
                 sessionActive = true;
@@ -1263,6 +1355,177 @@ public class OverlayService extends Service {
         });
         activeAgentRunner = runner;
         runner.start();
+    }
+
+    // ------------------------------------------------------ Gemini Live mode
+
+    private void startLiveMode(int resultCode, Intent consentData) {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            Prefs.setLiveVideoMode(this, false);
+            toast("Microphone permission needed for Live Video Mode - opening SkyPilot");
+            openMainActivity();
+            return;
+        }
+        if (consentData == null) {
+            Prefs.setLiveVideoMode(this, false);
+            toast("Screen capture consent missing - using normal mode");
+            return;
+        }
+        stopLiveModeInternal(false);
+        abortActiveAgent();
+        cancelIdleTuck();
+        mainHandler.removeCallbacks(restartListeningRunnable);
+        listening = false;
+        speaking = false;
+        actionRunning = false;
+        if (speechRecognizer != null) {
+            try {
+                speechRecognizer.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+        if (voiceSpeaker != null) {
+            voiceSpeaker.stop();
+        }
+        micPinnedOn = true;
+        sessionActive = true;
+        continuousListening = true;
+        liveModeActive = true;
+        ChatStore.startSession(this);
+        refreshBeepSilence();
+        updateForegroundTypes(true);
+
+        ScreenStreamCapturer capturer = new ScreenStreamCapturer(this, resultCode, consentData);
+        if (!capturer.start()) {
+            try {
+                capturer.stop();
+            } catch (Exception ignored) {
+            }
+            liveModeActive = false;
+            micPinnedOn = false;
+            sessionActive = false;
+            continuousListening = false;
+            updateForegroundTypes(false);
+            Prefs.setLiveVideoMode(this, false);
+            toast("Screen capture failed - live video unavailable");
+            setOrbState(JellyOrbView.State.ERROR);
+            return;
+        }
+        streamCapturer = capturer;
+        setOrbState(JellyOrbView.State.THINKING);
+        GeminiLiveEngine engine = new GeminiLiveEngine(this, capturer,
+                new GeminiLiveEngine.Listener() {
+                    @Override
+                    public void onStateChanged(final String state) {
+                        mainHandler.post(() -> handleLiveState(state));
+                    }
+
+                    @Override
+                    public void onLiveReady() {
+                        mainHandler.post(() -> {
+                            if (!liveModeActive) {
+                                return;
+                            }
+                            toast("Live video mode ready");
+                            setOrbState(JellyOrbView.State.LISTENING);
+                        });
+                    }
+
+                    @Override
+                    public void onFallbackToNormal(final String reason) {
+                        mainHandler.post(() -> handleLiveFallback(reason));
+                    }
+                });
+        liveEngine = engine;
+        engine.start();
+    }
+
+    private void handleLiveState(String state) {
+        if (!liveModeActive || bubble == null) {
+            return;
+        }
+        String s = state == null ? "" : state.toLowerCase(Locale.ROOT);
+        switch (s) {
+            case "listening":
+            case "speaking":
+                setOrbState(JellyOrbView.State.LISTENING);
+                break;
+            case "connecting":
+            case "reconnecting":
+            case "thinking":
+                setOrbState(JellyOrbView.State.THINKING);
+                break;
+            case "error":
+                setOrbState(JellyOrbView.State.ERROR);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void handleLiveFallback(String reason) {
+        if (!liveModeActive) {
+            return;
+        }
+        String detail = reason == null || reason.trim().isEmpty() ? "" : " (" + reason + ")";
+        toast("Live video unavailable" + detail + " - switched to normal mode");
+        Prefs.setLiveVideoMode(this, false);
+        stopLiveModeInternal(true);
+        requestTileRefresh();
+    }
+
+    /**
+     * Stops the live WebSocket engine + screen capture. When resumeNormal is
+     * true and the mic is still pinned ON, resumes the normal speech loop.
+     */
+    private void stopLiveModeInternal(boolean resumeNormal) {
+        boolean wasLive = liveModeActive;
+        liveModeActive = false;
+        GeminiLiveEngine engine = liveEngine;
+        liveEngine = null;
+        if (engine != null) {
+            try {
+                engine.stop();
+            } catch (Exception ignored) {
+            }
+        }
+        ScreenStreamCapturer capturer = streamCapturer;
+        streamCapturer = null;
+        if (capturer != null) {
+            try {
+                capturer.stop();
+            } catch (Exception ignored) {
+            }
+        }
+        InkOverlay.clear();
+        updateForegroundTypes(false);
+        if (wasLive && resumeNormal && micPinnedOn) {
+            if (speechRecognizer == null) {
+                setupSpeech();
+            }
+            setOrbState(activeListenState());
+            continueAfterTurn(150L);
+        } else if (wasLive && !micPinnedOn) {
+            setOrbState(JellyOrbView.State.IDLE);
+        }
+    }
+
+    /** Called by the Gemini Live hide_orb tool. */
+    public static void hideOrbFromLive() {
+        final OverlayService svc = activeInstance;
+        if (svc == null) {
+            return;
+        }
+        svc.mainHandler.post(() -> {
+            svc.toast("Orb hidden");
+            svc.cancelIdleTuck();
+            if (!svc.tucked) {
+                svc.tuckOrb();
+            } else if (svc.edgeTab == null) {
+                svc.showEdgeTab(svc.tuckedOnLeft);
+            }
+        });
     }
 
     private void abortActiveAgent() {

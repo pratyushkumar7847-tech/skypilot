@@ -14,6 +14,7 @@ import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.SweepGradient;
 import android.os.Handler;
+import android.util.DisplayMetrics;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -127,6 +128,18 @@ public final class PointerOverlay {
         });
     }
 
+    /**
+     * Re-reads the display bounds after a rotation/config change so the Bezier
+     * cursor and tap ripples stay clamped inside the new screen rectangle.
+     */
+    public static void onDisplayChanged() {
+        MAIN.post(() -> {
+            if (instance != null && instance.view != null) {
+                instance.view.updateBounds();
+            }
+        });
+    }
+
     // ------------------------------------------------------------- main thread
 
     private void handleTap(float x, float y) {
@@ -210,8 +223,9 @@ public final class PointerOverlay {
     // ---------------------------------------------------------------- overlay
 
     private static final class PointerView extends View {
-        private final int screenW;
-        private final int screenH;
+        private boolean lastCurveUp = false;
+        private int screenW;
+        private int screenH;
         private final float density;
 
         private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -302,6 +316,39 @@ public final class PointerOverlay {
             return v * density;
         }
 
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w > 0 && h > 0) {
+                screenW = w;
+                screenH = h;
+            }
+            cursorX = clampX(cursorX);
+            cursorY = clampY(cursorY);
+        }
+
+        void updateBounds() {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            if (getWidth() > 0 && getHeight() > 0) {
+                screenW = getWidth();
+                screenH = getHeight();
+            } else if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                screenW = dm.widthPixels;
+                screenH = dm.heightPixels;
+            }
+            cursorX = clampX(cursorX);
+            cursorY = clampY(cursorY);
+            invalidate();
+        }
+
+        private float clampX(float x) {
+            return Math.max(0f, Math.min(Math.max(0, screenW), x));
+        }
+
+        private float clampY(float y) {
+            return Math.max(0f, Math.min(Math.max(0, screenH), y));
+        }
+
         private void buildCursorPath() {
             // Cute chubby rounded arrow; origin is the cursor tip.
             cursorPath.reset();
@@ -344,30 +391,69 @@ public final class PointerOverlay {
             glintPath.close();
         }
 
-        void showTap(float x, float y) {
+        void showTap(float rawX, float rawY) {
             cancelAnimations();
             setAlpha(1f);
 
-            final float fromX = cursorX;
-            final float fromY = cursorY;
+            final float targetX = clampX(rawX);
+            final float targetY = clampY(rawY);
+            final float fromX = clampX(cursorX);
+            final float fromY = clampY(cursorY);
+
+            // Natural curved quadratic Bezier glide (~250ms); every control
+            // point and the final target are strictly clamped inside the screen.
+            final float midX = (fromX + targetX) * 0.5f;
+            final float midY = (fromY + targetY) * 0.5f;
+            final float dx = targetX - fromX;
+            final float dy = targetY - fromY;
+            final float dist = (float) Math.hypot(dx, dy);
+            final float bow = Math.min(dist * 0.16f, dp(60f));
+            float nx = -dy / Math.max(1f, dist);
+            float ny = dx / Math.max(1f, dist);
+            if (dist < dp(1.5f)) {
+                nx = 0f;
+                ny = 0f;
+            }
+            lastCurveUp = !lastCurveUp;
+            float sign = lastCurveUp ? 1f : -1f;
+            final float ctrlX = clampX(midX + nx * bow * sign);
+            final float ctrlY = clampY(midY + ny * bow * sign);
+
             cursorAnimator = ValueAnimator.ofFloat(0f, 1f);
             cursorAnimator.setDuration(GLIDE_MS);
             cursorAnimator.setInterpolator(new DecelerateInterpolator());
             cursorAnimator.addUpdateListener(animation -> {
                 float t = (Float) animation.getAnimatedValue();
-                cursorX = fromX + (x - fromX) * t;
-                cursorY = fromY + (y - fromY) * t;
+                float u = 1f - t;
+                float x = u * u * fromX + 2f * u * t * ctrlX + t * t * targetX;
+                float y = u * u * fromY + 2f * u * t * ctrlY + t * t * targetY;
+                cursorX = clampX(x);
+                cursorY = clampY(y);
                 invalidate();
+            });
+            cursorAnimator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (cursorAnimator == animation) {
+                        cursorX = targetX;
+                        cursorY = targetY;
+                        invalidate();
+                    }
+                }
             });
             cursorAnimator.start();
 
-            startRipple(x, y);
+            startRipple(targetX, targetY);
             invalidate();
         }
 
-        void showSwipe(float x1, float y1, float x2, float y2) {
+        void showSwipe(float rawX1, float rawY1, float rawX2, float rawY2) {
             cancelAnimations();
             setAlpha(1f);
+            final float x1 = clampX(rawX1);
+            final float y1 = clampY(rawY1);
+            final float x2 = clampX(rawX2);
+            final float y2 = clampY(rawY2);
             swipeActive = true;
             swipeX1 = x1;
             swipeY1 = y1;
@@ -384,8 +470,8 @@ public final class PointerOverlay {
             cursorAnimator.addUpdateListener(animation -> {
                 float t = (Float) animation.getAnimatedValue();
                 swipeProgress = t;
-                cursorX = swipeX1 + (swipeX2 - swipeX1) * t;
-                cursorY = swipeY1 + (swipeY2 - swipeY1) * t;
+                cursorX = clampX(swipeX1 + (swipeX2 - swipeX1) * t);
+                cursorY = clampY(swipeY1 + (swipeY2 - swipeY1) * t);
                 invalidate();
             });
             cursorAnimator.addListener(new AnimatorListenerAdapter() {
@@ -411,7 +497,9 @@ public final class PointerOverlay {
             invalidate();
         }
 
-        private void startRipple(float x, float y) {
+        private void startRipple(float rawX, float rawY) {
+            float x = clampX(rawX);
+            float y = clampY(rawY);
             if (rippleAnimator != null) {
                 rippleAnimator.cancel();
             }

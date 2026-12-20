@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -33,13 +34,14 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * SkyPilot-Mobile v0.7.0 setup screen.
+ * SkyPilot-Mobile v0.8.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
  */
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 42;
+    private static final int REQ_MEDIA_PROJECTION = 43;
     private TextView statusView;
     private TextView agentView;
     private TextView bubbleView;
@@ -51,6 +53,8 @@ public class MainActivity extends Activity {
     private CheckBox pinLockToggle;
     private TextView vaultStatus;
     private TextView testStatus;
+    private CheckBox liveVideoCheckbox;
+    private boolean suppressLiveVideoToggle = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -70,6 +74,19 @@ public class MainActivity extends Activity {
         refreshStatus();
         checkAgent();
         refreshVaultStatus();
+        syncLiveVideoCheckbox();
+    }
+
+    private void syncLiveVideoCheckbox() {
+        if (liveVideoCheckbox == null) {
+            return;
+        }
+        boolean live = Prefs.isLiveVideoMode(this);
+        if (liveVideoCheckbox.isChecked() != live) {
+            suppressLiveVideoToggle = true;
+            liveVideoCheckbox.setChecked(live);
+            suppressLiveVideoToggle = false;
+        }
     }
 
     private View buildUi() {
@@ -91,7 +108,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v0.7.0 \u2022 on-device screen agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v0.8.0 \u2022 on-device screen agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -206,7 +223,7 @@ public class MainActivity extends Activity {
         foot.setPadding(0, dp(14), 0, 0);
         root.addView(foot);
 
-        // ---- Appended v0.7.0 block (existing sections above are untouched) ----
+        // ---- Appended v0.8.0 block (existing sections above are untouched) ----
         addSectionLabel(root, "5. API Keys & Continuous Mic");
 
         CheckBox continuousMic = new CheckBox(this);
@@ -224,6 +241,22 @@ public class MainActivity extends Activity {
         voiceReplies.setOnCheckedChangeListener((buttonView, isChecked) ->
                 Prefs.setVoiceRepliesEnabled(MainActivity.this, isChecked));
         root.addView(voiceReplies);
+
+        liveVideoCheckbox = new CheckBox(this);
+        liveVideoCheckbox.setText("Live Video Mode (Gemini Live 1 FPS)");
+        liveVideoCheckbox.setTextSize(14);
+        liveVideoCheckbox.setChecked(Prefs.isLiveVideoMode(this));
+        liveVideoCheckbox.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (suppressLiveVideoToggle) {
+                return;
+            }
+            if (isChecked) {
+                requestLiveVideoMode();
+            } else {
+                disableLiveVideoMode();
+            }
+        });
+        root.addView(liveVideoCheckbox);
 
         TextView vaultHint = new TextView(this);
         vaultHint.setText("Tap the floating orb once for hands-free continuous listening; tap again to stop. "
@@ -291,6 +324,85 @@ public class MainActivity extends Activity {
         root.addView(chatHistoryButton, chatLp);
 
         return scroll;
+    }
+
+    private void requestLiveVideoMode() {
+        if (!Settings.canDrawOverlays(this)) {
+            toast("Grant overlay permission first");
+            setLiveCheckboxSilently(false);
+            return;
+        }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            toast("Grant microphone permission first");
+            setLiveCheckboxSilently(false);
+            requestRuntimePermissions();
+            return;
+        }
+        try {
+            MediaProjectionManager manager = (MediaProjectionManager)
+                    getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (manager == null) {
+                toast("Screen capture is not available on this device");
+                setLiveCheckboxSilently(false);
+                return;
+            }
+            startActivityForResult(manager.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+        } catch (Exception e) {
+            toast("Could not request screen capture consent: " + e.getMessage());
+            setLiveCheckboxSilently(false);
+        }
+    }
+
+    private void disableLiveVideoMode() {
+        Prefs.setLiveVideoMode(this, false);
+        if (isBubbleRunning()) {
+            try {
+                Intent stop = new Intent(this, OverlayService.class);
+                stop.setAction(OverlayService.ACTION_STOP_LIVE);
+                startService(stop);
+            } catch (Exception ignored) {
+            }
+        }
+        toast("Live video mode off");
+    }
+
+    private void setLiveCheckboxSilently(boolean checked) {
+        if (liveVideoCheckbox == null) {
+            return;
+        }
+        suppressLiveVideoToggle = true;
+        liveVideoCheckbox.setChecked(checked);
+        suppressLiveVideoToggle = false;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_MEDIA_PROJECTION) {
+            return;
+        }
+        if (resultCode != RESULT_OK || data == null) {
+            Prefs.setLiveVideoMode(this, false);
+            setLiveCheckboxSilently(false);
+            toast("Screen capture consent cancelled");
+            return;
+        }
+        Prefs.setLiveVideoMode(this, true);
+        setLiveCheckboxSilently(true);
+        try {
+            Intent live = new Intent(this, OverlayService.class);
+            live.setAction(OverlayService.ACTION_START_LIVE);
+            live.putExtra(OverlayService.EXTRA_MEDIA_PROJECTION_RESULT_CODE, resultCode);
+            live.putExtra(OverlayService.EXTRA_MEDIA_PROJECTION_DATA, data);
+            startForegroundService(live);
+            toast("Live video mode enabled");
+        } catch (Exception e) {
+            Prefs.setLiveVideoMode(this, false);
+            setLiveCheckboxSilently(false);
+            toast("Could not start Live Video Mode: " + e.getMessage());
+        }
+        refreshStatus();
     }
 
     private EditText makeSecretField(String hint) {

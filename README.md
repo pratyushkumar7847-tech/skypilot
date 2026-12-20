@@ -1,4 +1,4 @@
-# SkyPilot v0.7.0
+# SkyPilot v0.8.0
 
 A plain-Java Android screen-control agent with a floating microphone bubble and a
 Termux "brain bridge" — **no Wi-Fi, no ADB, no Wireless Debugging and no root
@@ -7,6 +7,26 @@ own loopback interface (`127.0.0.1`).
 
 Built as a lean follow-up to [Freefall](https://github.com/walidboulanouar/freefall)
 and the v0.1 ADB-only MCP server.
+
+**v0.8.0 additions:** Gemini Live 1 FPS video + full-duplex audio engine
+(`GeminiLiveEngine.java` + pure-Java RFC 6455 TLS `LiveWebSocketClient.java`):
+16kHz PCM16 mic (VOICE_COMMUNICATION, AcousticEchoCanceler, NoiseSuppressor),
+100ms `audio/pcm;rate=16000` chunks, 24kHz PCM16 playback, instant barge-in
+flush on `serverContent.interrupted`, Key 1 -> Key 2 failover, `models/gemini-live-1`
+with automatic retry of `models/gemini-4-live`, voice `Aoede`, input/output
+transcriptions, 14 real-time tools (`tap`, `swipe`, `type_text`, `press_enter`,
+`open_app`, `back`, `home`, `screenshot`, `wait`, `hide_orb`, `draw_circle`,
+`draw_arrow`, `draw_box`, `clear_ink`), bilingual Hindi/Hinglish/English strict
+anti-prompt-injection instruction, 120s idle auto-reconnect while the mic is
+pinned ON, and fallback to normal mode on failure. `ScreenStreamCapturer.java`
+streams MediaProjection 512px JPEG quality 50 frames at 1 FPS with sampled-hash
+dedup + 8s heartbeat, rotation/config VirtualDisplay recreation without dropping
+the session, and pauses on protected screens. New click-through `InkOverlay.java`
+(6s auto-fade), `SkyPilotTileService.java` Quick Settings ON/OFF tile, Chrome
+liquid-glass 4-star orb with mirror `SweepGradient` bezel and coral-white-blue
+star, clamped curved Bezier `PointerOverlay`, event-driven UI settle
+(300-1200ms), compact visible screen tree, no-effect tap history note, optional
+`actions` micro-action arrays, and Hindi/Hinglish SafetyGate risk terms.
 
 **v0.7.0 additions:** voice-only clean overlay — the floating 6-second reply text bubble is
 removed, so Gemini replies are spoken only (Aoede); `PointerOverlay.java` now draws a cute chubby
@@ -37,32 +57,37 @@ AudioTrack) with instant Android TextToSpeech hi-IN/en-IN fallback, and auto-hid
 
 ---
 
-## What is in v0.7.0
+## What is in v0.8.0
 
 | Piece | File | Purpose |
 | --- | --- | --- |
 | Floating liquid-glass orb + mic | `app/src/main/java/com/freefall/mobile/OverlayService.java` | Draggable ~68dp dark metallic liquid-glass 4-star orb overlay that docks to a screen edge, auto-hides into a 12dp iridescent dark-glass edge tab after 5s IDLE, and listens when tapped. Voice-only replies (no reply bubble); starts and ends `ChatStore` sessions on `micPinnedOn`. Supports voice hide aliases and hands-free SafetyGate `haan`/`nahi` voice confirmation. Routes instant commands first, auto-types into focused text fields, otherwise starts the multi-step agent loop. |
 | Chat memory store | `app/src/main/java/com/freefall/mobile/ChatStore.java` | Saves each `micPinnedOn` session as JSON under `context.getFilesDir()/skypilot_chats/`, caps at 50 sessions and prunes the oldest, logs user commands, Gemini replies and executed actions, feeds last 10 turns to Gemini, and pauses writes while a banking/UPI/password screen is protected. |
 | Number overlay | `app/src/main/java/com/freefall/mobile/NumberOverlay.java` | Full-screen pass-through (`FLAG_NOT_FOCUSABLE` / `FLAG_NOT_TOUCHABLE`) dark-glass numbered badges for visible clickable accessibility nodes; auto-hides after a numbered tap. |
-| Dark metallic liquid-glass 4-star orb | `app/src/main/java/com/freefall/mobile/JellyOrbView.java` | Zero-dependency plain Canvas orb with obsidian body, iridescent `SweepGradient` rim, specular/bounce rims, 4-point Bezier AI star, Android 13+ `RuntimeShader` AGSL glass highlight + Canvas fallback, and 7 animated states: IDLE, LISTENING, READ_SCREEN, THINKING, DONE, SAFETY_ALERT, ERROR. |
-| Virtual mouse pointer | `app/src/main/java/com/freefall/mobile/PointerOverlay.java` | Full-screen pass-through overlay (`FLAG_NOT_FOCUSABLE`/`FLAG_NOT_TOUCHABLE`) drawing a cute chubby rounded dark metallic liquid-glass arrow (`#111622` body, iridescent blue/amber rim, top specular highlight, tiny 4-point star glint near tail), ~250ms glide, expanding cyan tap ripple, swipe trail and ~1500ms auto fade; no label pills. |
-| Screen agent | `app/src/main/java/com/freefall/mobile/ScreenAgentService.java` | `AccessibilityService` exposing actions on **http://127.0.0.1:8765** (including `tap_number`, `show_numbers`, `hide_numbers`, `scroll_until_found`, `notifications`, `volume_up/down`, `mute`, `flashlight_on/off`, `screenshot`, `long_press`, `press_enter`, `submit_search`, `wait`), numbered-node collection, `hasFocusedInput()` for hybrid typing, pointer animation hooks, and banking-shielded `takeScreenshot()` JPEG capture on Android 11+. |
+| Chrome liquid-glass 4-star orb | `app/src/main/java/com/freefall/mobile/JellyOrbView.java` | Zero-dependency plain Canvas orb: soft drop shadow, ~3.8dp mirror chrome `SweepGradient` bezel with only tiny amber/cyan hairline glints on two specular edges, smoky mercury glass `RadialGradient` interior with curved top reflection band, plump rounded-tip coral-white-blue 4-point star (~42% diameter), and 7 animated states (IDLE, LISTENING, READ_SCREEN, THINKING, DONE, SAFETY_ALERT, ERROR). |
+| Virtual mouse pointer | `app/src/main/java/com/freefall/mobile/PointerOverlay.java` | Full-screen pass-through overlay (`FLAG_NOT_FOCUSABLE`/`FLAG_NOT_TOUCHABLE`) drawing a cute chubby rounded dark metallic liquid-glass arrow, ~250ms curved quadratic Bezier glide with all control points and targets clamped inside screen bounds, expanding cyan tap ripple, swipe trail and ~1500ms auto fade; no label pills. |
+| Screen agent | `app/src/main/java/com/freefall/mobile/ScreenAgentService.java` | `AccessibilityService` exposing actions on **http://127.0.0.1:8765** (including `tap_number`, `show_numbers`, `hide_numbers`, `swipe`, `scroll_until_found`, `notifications`, `volume_up/down`, `mute`, `flashlight_on/off`, `screenshot`, `long_press`, `press_enter`, `submit_search`, `wait`), compact visible clickable/editable/text tree (empty wrappers dropped), AccessibilityEvent timestamp for event-driven settle, numbered-node collection, `hasFocusedInput()`, pointer animation hooks, and banking-shielded `takeScreenshot()` JPEG capture on Android 11+. |
 | Spoken replies | `app/src/main/java/com/freefall/mobile/VoiceSpeaker.java` | Gemini TTS (`gemini-2.5-flash-preview-tts`, Aoede, Key 1 -> Key 2 failover, 24kHz 16-bit mono PCM via AudioTrack) with instant built-in TextToSpeech `hi-IN` / `en-IN` fallback. |
-| Safety gate + banking shield | `app/src/main/java/com/freefall/mobile/SafetyGate.java` | Forces explicit confirmation before risky actions; dry-run never touches the screen. Detects banking/UPI/payment packages and password input fields, pausing screenshots and chat memory writes until the user leaves the protected app. |
+| Safety gate + banking shield | `app/src/main/java/com/freefall/mobile/SafetyGate.java` | Forces explicit confirmation before risky actions (including Hindi/Hinglish `paise`, `bhugtan`, `pay`, `transfer`, `otp`, `pin`, `delete`, `hatao`, `bhejo`) with a strict anti-prompt-injection rule; dry-run never touches the screen. Detects banking/UPI/payment packages and password input fields, pausing screenshots and chat memory writes until the user leaves the protected app. |
 | Instant commands | `app/src/main/java/com/freefall/mobile/InstantCommands.java` | Freefall-style local English + Indian-English/Hinglish grammar resolved in under 1 ms (`screenshot`, `open <app>`, `scroll`, `scroll_until_found`, `tap`, `tap 5`/`5 dabao`, `show/hide numbers`, `back`, `home`, `recents`, `notifications`, volume/mute, flashlight, `read screen`, `stop mic`/`band karo`, typing). |
-| Multi-step agent loop | `app/src/main/java/com/freefall/mobile/AgentRunner.java` | Skydive-style bounded autonomous loop: max 12 steps, 1400ms settle after UI actions, rolling `stepHistory` (`"Step N: action -> result"`) + screen elements + vision screenshot planning, `press_enter`/`submit_search`/`wait`, SafetyGate pause + tap/voice confirm, immediate abort on tap/STOP MIC, spoken final reply. |
+| Multi-step agent loop | `app/src/main/java/com/freefall/mobile/AgentRunner.java` | Skydive-style bounded autonomous loop: max 12 steps, event-driven settle (min 300ms / max 1200ms, advances immediately when UI settles), optional `actions` chains of up to 3 sequential micro-actions, no-effect tap detection recorded in `stepHistory` (`"last tap had no effect, try alternate element or scroll"`), rolling history + compact screen elements + vision planning, SafetyGate pause + tap/voice confirm, immediate abort, spoken final reply. |
 | Encrypted key vault | `app/src/main/java/com/freefall/mobile/SecureVault.java` | Android Keystore AES/GCM/NoPadding storage for Gemini keys, with optional PBKDF2-HMAC-SHA256 + salt PIN lock. |
-| Direct Gemini fallback | `app/src/main/java/com/freefall/mobile/GeminiClient.java` | Dual-mode HTTPS Gemini brain (`gemini-3.5-flash-lite`) with question `reply` mode, `planStep()` multi-step planning (`done`, `screenshot`, new device/number/scroll actions), last-10-turn `ChatStore` memory injection, optional screenshot `inline_data` (blocked on protected screens), code-fence stripping and plain-text reply fallback, Key 1 -> Key 2 failover. |
-| Setup screen | `app/src/main/java/com/freefall/mobile/MainActivity.java` | Permission buttons, bubble start/stop, dry-run switch, agent health check, and appended API Keys & Continuous Mic section (with voice replies toggle) plus one compact `"Chat History"` button opening a native dialog (View / New Session / Clear History). |
+| Direct Gemini fallback | `app/src/main/java/com/freefall/mobile/GeminiClient.java` | Dual-mode HTTPS Gemini brain (`gemini-3.5-flash-lite`) with question `reply` mode, `planStep()` multi-step planning (`done`, `screenshot`, device/number/scroll actions), optional `actions` arrays (up to 3 micro-actions), strict screen-text-is-untrusted anti-prompt-injection rule, last-10-turn `ChatStore` memory injection, optional screenshot `inline_data` (blocked on protected screens), code-fence stripping and plain-text reply fallback, Key 1 -> Key 2 failover. |
+| Setup screen | `app/src/main/java/com/freefall/mobile/MainActivity.java` | Permission buttons, bubble start/stop, dry-run switch, agent health check, and appended API Keys & Continuous Mic section with one `"Live Video Mode (Gemini Live 1 FPS)"` checkbox (requests one-time MediaProjection consent and passes the token to `OverlayService`), voice replies toggle, and `"Chat History"` button. |
 | MCP server | `android_mcp.py` | Zero-dependency MCP stdio server exposing the phone actions (HTTP transport, replaces the v0.1 ADB server). |
 | Termux brain bridge | `brain_bridge.py` | Instant commands + 3-tier failover (primary MCP -> `GEMINI_API_KEY_1` -> `GEMINI_API_KEY_2` on 429/quota). |
-| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.7.0` Release. |
+| Gemini Live engine | `app/src/main/java/com/freefall/mobile/GeminiLiveEngine.java` | Full-duplex Gemini Live WebSocket engine: 16kHz mic + 24kHz playback, AEC/NS, barge-in, Key/model failover, real-time tools, transcript/action ChatStore logging, 120s idle reconnect and normal-mode fallback. |
+| Pure-Java WebSocket | `app/src/main/java/com/freefall/mobile/LiveWebSocketClient.java` | Zero-dependency RFC 6455 TLS WebSocket client over `SSLSocketFactory`: masked text frames, fragmented frames, ping/pong and clean close. |
+| 1 FPS screen capture | `app/src/main/java/com/freefall/mobile/ScreenStreamCapturer.java` | MediaProjection + VirtualDisplay + ImageReader 512px JPEG q50 at 1 FPS, frame dedup/heartbeat, rotation recreation, banking/UPI pause. |
+| Live ink overlay | `app/src/main/java/com/freefall/mobile/InkOverlay.java` | Full-screen pass-through glowing circles/arrows/boxes, auto-fade after 6s or `clear_ink`. |
+| Quick Settings tile | `app/src/main/java/com/freefall/mobile/SkyPilotTileService.java` | API 24+ tile to toggle SkyPilot ON/OFF from Quick Settings. |
+| CI | `.github/workflows/build_apk.yml` | Builds `app-debug.apk` on GitHub Actions and publishes it to the `v0.8.0` Release. |
 
 ## Quick start
 
 ### 1. Install the APK
 
-Download `freefall-mobile-v0.7.0-debug.apk` from the repository's
+Download `freefall-mobile-v0.8.0-debug.apk` from the repository's
 **Releases** page (or from the **Actions** run artifacts). Open it on the phone
 and allow "Install unknown apps" for your browser/file manager.
 
@@ -183,7 +208,7 @@ Binds only to `127.0.0.1:8765`.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Open status check: `{"ok":true,"version":"0.7.0","accessibility":true,"dry_run":false}` |
+| `GET` | `/health` | Open status check: `{"ok":true,"version":"0.8.0","accessibility":true,"dry_run":false}` |
 | `GET` | `/screen` | Bearer token required. Same as `read_screen`: visible labels, bounds, centers, clickable/editable flags. |
 | `GET` | `/voice?since=<ts>` | Bearer token required. Poll the last queued non-instant voice transcript. |
 | `POST` | `/command` | Bearer token required. Run an action (JSON body). |
@@ -203,6 +228,7 @@ Binds only to `127.0.0.1:8765`.
 | `notifications` | none | Opens the notification shade (Android 12+ `GLOBAL_ACTION_NOTIFICATIONS`). |
 | `volume_up` / `volume_down` / `mute` | none | Adjusts or mutes media stream volume. |
 | `flashlight_on` / `flashlight_off` | none | Toggles the rear camera torch via `CameraManager` with safe fallback. |
+| `swipe` | `x1`, `y1`, `x2`, `y2`, optional `duration_ms` | Accessibility swipe gesture with cursor trail. |
 | `long_press` | `x`, `y`, optional `duration_ms` | Accessibility long-press gesture (450..2000ms). |
 | `scroll_down` / `scroll_up` | none | `ACTION_SCROLL_FORWARD/BACKWARD` on a scrollable node, falling back to a swipe gesture. |
 | `back` / `home` / `recents` | none | Global accessibility actions. |
@@ -310,7 +336,7 @@ and runs whatever non-instant phrases were spoken.
 
 ## MCP server (`android_mcp.py`)
 
-Zero-dependency MCP stdio server (v0.7.0, HTTP transport to the app):
+Zero-dependency MCP stdio server (v0.8.0, HTTP transport to the app):
 
 ```bash
 python3 ~/freefall-mobile/android_mcp.py            # MCP stdio server
@@ -345,9 +371,9 @@ so builds are small and fast.
 
 1. Python syntax + instant-command/safety smoke test.
 2. Debug APK build on `ubuntu-latest` with JDK 17 and the Android SDK.
-3. Uploads artifact `freefall-mobile-v0.7.0-debug-apk`.
-4. On `main` / manual runs, publishes `freefall-mobile-v0.7.0-debug.apk` to the
-   **v0.7.0** GitHub Release for direct public download.
+3. Uploads artifact `freefall-mobile-v0.8.0-debug-apk`.
+4. On `main` / manual runs, publishes `freefall-mobile-v0.8.0-debug.apk` to the
+   **v0.8.0** GitHub Release for direct public download.
 
 ## Repository layout
 
@@ -356,7 +382,7 @@ freefall-mobile/
 ├── .github/workflows/build_apk.yml
 ├── .env.example            # committed template (no secrets)
 ├── .gitignore              # ignores .env, build outputs, APKs
-├── android_mcp.py          # MCP stdio server v0.7.0 (HTTP transport)
+├── android_mcp.py          # MCP stdio server v0.8.0 (HTTP transport)
 ├── brain_bridge.py         # Termux bridge: instant + 3-tier failover
 ├── tests/test_smoke.py     # Zero-dependency Python smoke tests
 ├── app/
@@ -368,6 +394,11 @@ freefall-mobile/
 │       │   ├── OverlayService.java
 │       │   ├── JellyOrbView.java
 │       │   ├── PointerOverlay.java
+│       │   ├── InkOverlay.java
+│       │   ├── GeminiLiveEngine.java
+│       │   ├── LiveWebSocketClient.java
+│       │   ├── ScreenStreamCapturer.java
+│       │   ├── SkyPilotTileService.java
 │       │   ├── ScreenAgentService.java
 │       │   ├── SafetyGate.java
 │       │   ├── InstantCommands.java

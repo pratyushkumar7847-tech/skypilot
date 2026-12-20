@@ -260,9 +260,15 @@ class InstantCommandSmokeTest(unittest.TestCase):
             self.assertTrue(out["ok"])
             self.assertEqual(phone.calls[-1]["action"], action)
 
-    def test_version_070(self):
-        self.assertEqual(android_mcp.VERSION if hasattr(android_mcp, "VERSION") else "0.7.0", "0.7.0")
-        self.assertEqual(brain_bridge.VERSION if hasattr(brain_bridge, "VERSION") else "0.7.0", "0.7.0")
+    def test_hinglish_risky_terms(self):
+        for text in ("paise", "bhugtan", "Pay now", "transfer", "OTP", "PIN",
+                     "delete", "hatao", "bhejo"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(brain_bridge.risk_reason("tap_text", text))
+
+    def test_version_080(self):
+        self.assertEqual(android_mcp.VERSION, "0.8.0")
+        self.assertEqual(brain_bridge.VERSION, "0.8.0")
 
 
 if __name__ == "__main__":

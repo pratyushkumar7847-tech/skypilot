@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="10"
-    android:versionName="0.7.0">
+    android:versionCode="11"
+    android:versionName="0.8.0">
 
     <!-- Floating bubble + on-device speech recognition -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Local loopback HTTP endpoint only; no internet server is contacted by the app. -->
+    <!-- Loopback agent plus optional direct Gemini HTTPS/RFC6455 WebSocket (Live mode). -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Package visibility for the instant "open <app>" launcher (Android 11+). -->
@@ -42,7 +43,22 @@
         <service
             android:name=".OverlayService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="specialUse|microphone|mediaProjection">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating SkyPilot voice and live-screen agent orb" />
+        </service>
+
+        <service
+            android:name=".SkyPilotTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".ScreenAgentService"

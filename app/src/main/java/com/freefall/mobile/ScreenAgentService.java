@@ -21,6 +21,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.view.Display;
@@ -86,7 +87,7 @@ public class ScreenAgentService extends AccessibilityService {
     private static final int MAX_BODY_BYTES = 65536;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
             "read_screen", "screenshot", "tap_text", "tap_xy", "tap_number",
-            "long_press", "scroll_down", "scroll_up", "scroll_until_found",
+            "long_press", "swipe", "scroll_down", "scroll_up", "scroll_until_found",
             "back", "home", "recents", "notifications", "show_numbers",
             "hide_numbers", "type_text", "press_enter", "submit_search", "wait",
             "open_app", "volume_up", "volume_down", "mute", "flashlight_on",
@@ -105,11 +106,21 @@ public class ScreenAgentService extends AccessibilityService {
     private String lastVoiceText = "";
     private long lastVoiceTs = 0L;
     private volatile long lastBridgePollTs = 0L;
+    private volatile long lastAccessibilityEventMs = 0L;
     private volatile String lastForegroundPackage = "";
     private volatile JSONArray numberedTargets = new JSONArray();
 
     public static ScreenAgentService getInstance() {
         return instance;
+    }
+
+    /**
+     * Timestamp (uptime millis) of the most recent AccessibilityEvent, used by
+     * AgentRunner for event-driven UI settle detection instead of blind sleeps.
+     */
+    public static long getLastEventTimestamp() {
+        ScreenAgentService svc = instance;
+        return svc == null ? 0L : svc.lastAccessibilityEventMs;
     }
 
     @Override
@@ -150,6 +161,10 @@ public class ScreenAgentService extends AccessibilityService {
             return;
         }
         try {
+            long now = SystemClock.uptimeMillis();
+            long eventTs = event.getEventTime();
+            lastAccessibilityEventMs = (eventTs > 0L && eventTs <= now + 1000L)
+                    ? Math.max(lastAccessibilityEventMs, eventTs) : now;
             if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                     || event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
                 CharSequence pkg = event.getPackageName();
@@ -389,7 +404,7 @@ public class ScreenAgentService extends AccessibilityService {
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
         o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.7.0");
+        o.put("version", "0.8.0");
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
@@ -400,10 +415,11 @@ public class ScreenAgentService extends AccessibilityService {
         JSONObject o = healthJson();
         JSONArray actions = new JSONArray();
         for (String a : new String[]{"read_screen", "screenshot", "tap_text", "tap_xy",
-                "tap_number", "long_press", "scroll_down", "scroll_up", "scroll_until_found",
-                "back", "home", "recents", "notifications", "show_numbers", "hide_numbers",
-                "type_text", "press_enter", "submit_search", "wait", "open_app",
-                "volume_up", "volume_down", "mute", "flashlight_on", "flashlight_off"}) {
+                "tap_number", "long_press", "swipe", "scroll_down", "scroll_up",
+                "scroll_until_found", "back", "home", "recents", "notifications",
+                "show_numbers", "hide_numbers", "type_text", "press_enter",
+                "submit_search", "wait", "open_app", "volume_up", "volume_down",
+                "mute", "flashlight_on", "flashlight_off"}) {
             actions.put(a);
         }
         o.put("actions", actions);
@@ -560,6 +576,12 @@ public class ScreenAgentService extends AccessibilityService {
                 }
                 break;
             }
+            case "swipe": {
+                out = doSwipe(req, pointerLabel(step, maxSteps,
+                        "Swipe (" + req.optInt("x1") + "," + req.optInt("y1")
+                                + ") -> (" + req.optInt("x2") + "," + req.optInt("y2") + ")"));
+                break;
+            }
             case "long_press": {
                 if (!req.has("x") || !req.has("y")) {
                     return err("long_press requires integer x and y");
@@ -672,6 +694,9 @@ public class ScreenAgentService extends AccessibilityService {
                 return "wait " + describeWaitMs(req) + "ms";
             case "long_press":
                 return "long-press at (" + req.optInt("x") + ", " + req.optInt("y") + ")";
+            case "swipe":
+                return "swipe from (" + req.optInt("x1") + "," + req.optInt("y1")
+                        + ") to (" + req.optInt("x2") + "," + req.optInt("y2") + ")";
             case "open_app":
                 return "open app \"" + req.optString("app", req.optString("text", "")) + "\"";
             case "read_screen":
@@ -846,14 +871,24 @@ public class ScreenAgentService extends AccessibilityService {
             return;
         }
         try {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            int screenW = Math.max(1, dm.widthPixels);
+            int screenH = Math.max(1, dm.heightPixels);
             String text = safe(node.getText());
             String desc = safe(node.getContentDescription());
             boolean clickable = node.isClickable();
             boolean editable = node.isEditable();
-            if (!text.isEmpty() || !desc.isEmpty() || editable) {
+            boolean visible = node.isVisibleToUser();
+            boolean meaningful = clickable || editable || !text.isEmpty() || !desc.isEmpty();
+            // Compact agent payload: only visible clickable / editable / text
+            // nodes; empty layout wrappers and off-screen nodes are dropped.
+            if (visible && meaningful) {
                 Rect r = new Rect();
                 node.getBoundsInScreen(r);
-                if (r.width() > 0 && r.height() > 0 && count[0] < MAX_ELEMENTS) {
+                boolean onScreen = r.width() > 0 && r.height() > 0
+                        && r.right > 0 && r.bottom > 0
+                        && r.left < screenW && r.top < screenH;
+                if (onScreen && count[0] < MAX_ELEMENTS) {
                     JSONObject e = new JSONObject();
                     e.put("text", clip(text, 120));
                     e.put("desc", clip(desc, 120));
@@ -881,6 +916,69 @@ public class ScreenAgentService extends AccessibilityService {
         } catch (Exception e) {
             Log.w(TAG, "node collect failed", e);
         }
+    }
+
+    /**
+     * Stable fingerprint of the visible interactive/text tree. AgentRunner
+     * compares it before and after a tap to notice taps that had no effect.
+     */
+    public static String screenSignature() {
+        final ScreenAgentService svc = instance;
+        if (svc == null) {
+            return "";
+        }
+        return svc.onMain(() -> {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root == null) {
+                return "";
+            }
+            DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+            int sw = Math.max(1, dm.widthPixels);
+            int sh = Math.max(1, dm.heightPixels);
+            long hash = 1469598103934665603L;
+            ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+            queue.add(root);
+            int visited = 0;
+            int used = 0;
+            while (!queue.isEmpty() && visited < 2500 && used < 240) {
+                AccessibilityNodeInfo n = queue.poll();
+                visited++;
+                try {
+                    int childCount = n.getChildCount();
+                    for (int i = 0; i < childCount; i++) {
+                        AccessibilityNodeInfo child = n.getChild(i);
+                        if (child != null) {
+                            queue.add(child);
+                        }
+                    }
+                    boolean clickable = n.isClickable();
+                    boolean editable = n.isEditable();
+                    String text = safe(n.getText());
+                    String desc = safe(n.getContentDescription());
+                    if (!n.isVisibleToUser() || !(clickable || editable
+                            || !text.isEmpty() || !desc.isEmpty())) {
+                        continue;
+                    }
+                    Rect r = new Rect();
+                    n.getBoundsInScreen(r);
+                    if (r.width() <= 0 || r.height() <= 0 || r.right <= 0
+                            || r.bottom <= 0 || r.left >= sw || r.top >= sh) {
+                        continue;
+                    }
+                    String token = text + "|" + desc + "|" + clickable + "|" + editable
+                            + "|" + r.left + "," + r.top + "," + r.right + "," + r.bottom;
+                    for (int i = 0; i < token.length(); i++) {
+                        hash ^= token.charAt(i);
+                        hash *= 1099511628211L;
+                    }
+                    hash ^= 0x1F;
+                    hash *= 1099511628211L;
+                    used++;
+                } catch (Exception ignored) {
+                }
+            }
+            return Long.toHexString(hash) + ":" + used;
+        }, "");
     }
 
     private AccessibilityNodeInfo findTextNode(String target) {
@@ -1318,6 +1416,34 @@ public class ScreenAgentService extends AccessibilityService {
             }
         }
         return null;
+    }
+
+    private JSONObject doSwipe(JSONObject req, String label) throws Exception {
+        if (!req.has("x1") || !req.has("y1") || !req.has("x2") || !req.has("y2")) {
+            return err("swipe requires integer x1, y1, x2, y2");
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int sw = Math.max(1, dm.widthPixels);
+        int sh = Math.max(1, dm.heightPixels);
+        int x1 = Math.max(0, Math.min(sw, req.optInt("x1", 0)));
+        int y1 = Math.max(0, Math.min(sh, req.optInt("y1", 0)));
+        int x2 = Math.max(0, Math.min(sw, req.optInt("x2", sw / 2)));
+        int y2 = Math.max(0, Math.min(sh, req.optInt("y2", sh / 2)));
+        int durationMs = Math.max(50, Math.min(2000,
+                req.optInt("duration_ms", req.optInt("ms", 300))));
+        boolean done = dispatchSwipeBlocking(x1, y1, x2, y2, durationMs, label);
+        JSONObject out = ok("swipe");
+        out.put("x1", x1);
+        out.put("y1", y1);
+        out.put("x2", x2);
+        out.put("y2", y2);
+        out.put("duration_ms", durationMs);
+        out.put("method", "gesture");
+        if (!done) {
+            out.put("ok", false);
+            out.put("error", "gesture was not completed");
+        }
+        return out;
     }
 
     private JSONObject doScroll(boolean down, String label) throws Exception {

@@ -3,6 +3,7 @@ package com.freefall.mobile;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -29,10 +30,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class AgentRunner {
     public static final int MAX_STEPS = 12;
     private static final int MAX_HISTORY_STEPS = 8;
-    private static final long SETTLE_MS = 1400L;
+    private static final long MIN_SETTLE_MS = 300L;
+    private static final long MAX_SETTLE_MS = 1200L;
+    private static final long QUIET_WINDOW_MS = 180L;
 
     private static final Set<String> EXECUTABLE = new HashSet<>(Arrays.asList(
-            "tap_text", "tap_xy", "tap_number", "long_press", "open_app", "scroll_down",
+            "tap_text", "tap_xy", "tap_number", "long_press", "swipe", "open_app", "scroll_down",
             "scroll_up", "scroll_until_found", "back", "home", "recents", "notifications",
             "show_numbers", "hide_numbers", "type_text", "press_enter", "submit_search",
             "wait", "read_screen", "screenshot", "volume_up", "volume_down", "mute",
@@ -164,7 +167,9 @@ public final class AgentRunner {
                         : (!lastReply.isEmpty() ? lastReply : "Ho gaya."));
                 return;
             }
-            if (!EXECUTABLE.contains(action)) {
+            JSONArray microActions = decision.optJSONArray("actions");
+            boolean useMicroActions = microActions != null && microActions.length() > 0;
+            if (!useMicroActions && !EXECUTABLE.contains(action)) {
                 if (!reply.isEmpty()) {
                     notifyFinished(reply);
                     return;
@@ -181,39 +186,85 @@ public final class AgentRunner {
                 continue;
             }
 
-            ExecResult result;
-            try {
-                result = executeAction(action, decision, step);
-            } catch (Exception e) {
+            int actionCount = useMicroActions ? Math.min(3, microActions.length()) : 1;
+            boolean executedAny = false;
+            for (int ai = 0; ai < actionCount; ai++) {
                 if (aborted.get()) {
                     notifyAborted();
                     return;
                 }
-                result = new ExecResult(false, false, "error: " + friendlyError(e), "");
-            }
-            if (aborted.get()) {
-                notifyAborted();
-                return;
-            }
-            if (result.cancelled) {
-                notifyFinished("Theek hai, cancel kar diya.");
-                return;
-            }
+                JSONObject actionDecision = useMicroActions
+                        ? microActions.optJSONObject(ai) : decision;
+                if (actionDecision == null) {
+                    continue;
+                }
+                String stepAction = actionDecision.optString("action", "").trim();
+                if (!EXECUTABLE.contains(stepAction)) {
+                    try {
+                        appendHistory(stepHistory, "Step " + step
+                                + ": unsupported action " + stepAction);
+                    } catch (Exception ignored) {
+                    }
+                    continue;
+                }
+                boolean tapLike = isTapLike(stepAction);
+                String beforeSignature = tapLike ? ScreenAgentService.screenSignature() : null;
+                long settleBaseline = ScreenAgentService.getLastEventTimestamp();
+                ExecResult result;
+                try {
+                    result = executeAction(stepAction, actionDecision, step);
+                } catch (Exception e) {
+                    if (aborted.get()) {
+                        notifyAborted();
+                        return;
+                    }
+                    result = new ExecResult(false, false, "error: " + friendlyError(e), "");
+                }
+                if (aborted.get()) {
+                    notifyAborted();
+                    return;
+                }
+                if (result.cancelled) {
+                    notifyFinished("Theek hai, cancel kar diya.");
+                    return;
+                }
+                executedAny = true;
+                String description = describeAction(stepAction, actionDecision);
+                if (result.ok && !result.summary.startsWith("dry-run")) {
+                    ChatStore.logAction(context, description + " -> " + result.summary);
+                }
+                try {
+                    appendHistory(stepHistory, "Step " + step + ": "
+                            + description + " -> " + result.summary);
+                } catch (Exception ignored) {
+                }
+                visualContext = stepAction + " " + result.contextHint;
 
-            if (result.ok && !result.summary.startsWith("dry-run")) {
-                ChatStore.logAction(context, describeAction(action, decision)
-                        + " -> " + result.summary);
+                // Event-driven settle: wait at least 300ms, advance early once
+                // AccessibilityEvents go quiet, and never wait more than 1200ms.
+                if (!settleAfterAction(settleBaseline)) {
+                    notifyAborted();
+                    return;
+                }
+                if (beforeSignature != null) {
+                    String afterSignature = ScreenAgentService.screenSignature();
+                    if (!beforeSignature.isEmpty()
+                            && beforeSignature.equals(afterSignature)) {
+                        try {
+                            appendHistory(stepHistory,
+                                    "last tap had no effect, try alternate element or scroll");
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
             }
-            try {
-                appendHistory(stepHistory, "Step " + step + ": "
-                        + describeAction(action, decision) + " -> " + result.summary);
-            } catch (Exception ignored) {
-            }
-            visualContext = action + " " + result.contextHint;
-
-            if (!sleepInterruptibly(SETTLE_MS)) {
-                notifyAborted();
-                return;
+            if (!executedAny) {
+                if (step == MAX_STEPS) {
+                    notifyFinished(!lastReply.isEmpty() ? lastReply
+                            : "Maine " + MAX_STEPS + " steps poore kiye.");
+                    return;
+                }
+                continue;
             }
             if (step == MAX_STEPS) {
                 notifyFinished(!lastReply.isEmpty() ? lastReply
@@ -221,6 +272,37 @@ public final class AgentRunner {
                 return;
             }
         }
+    }
+
+    private static boolean isTapLike(String action) {
+        return "tap_text".equals(action) || "tap_xy".equals(action)
+                || "tap_number".equals(action) || "long_press".equals(action);
+    }
+
+    private boolean settleAfterAction(long baselineEventTs) {
+        long start = SystemClock.uptimeMillis();
+        while (!aborted.get()) {
+            long now = SystemClock.uptimeMillis();
+            long elapsed = now - start;
+            if (elapsed >= MIN_SETTLE_MS) {
+                long last = ScreenAgentService.getLastEventTimestamp();
+                if (last <= baselineEventTs || now - last >= QUIET_WINDOW_MS) {
+                    return true;
+                }
+            }
+            if (elapsed >= MAX_SETTLE_MS) {
+                return true;
+            }
+            try {
+                Thread.sleep(25L);
+            } catch (InterruptedException e) {
+                if (aborted.get()) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+        }
+        return !aborted.get();
     }
 
     private static void appendHistory(JSONArray history, String line) throws Exception {
@@ -353,6 +435,23 @@ public final class AgentRunner {
             int number = params != null && params.has("number")
                     ? params.optInt("number", -1) : decision.optInt("number", -1);
             req.put("number", number);
+        } else if ("swipe".equals(action)) {
+            int x1 = params != null && params.has("x1")
+                    ? params.optInt("x1", -1) : decision.optInt("x1", -1);
+            int y1 = params != null && params.has("y1")
+                    ? params.optInt("y1", -1) : decision.optInt("y1", -1);
+            int x2 = params != null && params.has("x2")
+                    ? params.optInt("x2", -1) : decision.optInt("x2", -1);
+            int y2 = params != null && params.has("y2")
+                    ? params.optInt("y2", -1) : decision.optInt("y2", -1);
+            req.put("x1", x1);
+            req.put("y1", y1);
+            req.put("x2", x2);
+            req.put("y2", y2);
+            int ms = params != null && params.has("duration_ms")
+                    ? params.optInt("duration_ms", 300)
+                    : decision.optInt("duration_ms", 300);
+            req.put("duration_ms", Math.max(50, Math.min(2000, ms)));
         } else if ("scroll_until_found".equals(action)) {
             String text = params == null ? "" : params.optString("text", "").trim();
             if (text.isEmpty()) {
@@ -395,6 +494,18 @@ public final class AgentRunner {
                 }
             }
             return action + " (" + x + "," + y + ")";
+        }
+        if ("swipe".equals(action)) {
+            JSONObject params = decision.optJSONObject("params");
+            int x1 = params != null ? params.optInt("x1", decision.optInt("x1", 0))
+                    : decision.optInt("x1", 0);
+            int y1 = params != null ? params.optInt("y1", decision.optInt("y1", 0))
+                    : decision.optInt("y1", 0);
+            int x2 = params != null ? params.optInt("x2", decision.optInt("x2", 0))
+                    : decision.optInt("x2", 0);
+            int y2 = params != null ? params.optInt("y2", decision.optInt("y2", 0))
+                    : decision.optInt("y2", 0);
+            return "swipe (" + x1 + "," + y1 + ")->(" + x2 + "," + y2 + ")";
         }
         return action;
     }
