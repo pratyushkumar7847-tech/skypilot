@@ -16,11 +16,12 @@ import java.util.regex.Pattern;
  * back, home, recents, notifications, open/launch &lt;app&gt;, show/hide
  * numbers, tap/click &lt;number&gt; or &lt;number&gt; dabao, volume up/down,
  * mute, flashlight on/off, start/stop dictation/mic, tap/click &lt;text&gt;,
- * tap/click &lt;x&gt; &lt;y&gt;, type &lt;text&gt;.
+ * tap/click &lt;x&gt; &lt;y&gt;, type &lt;text&gt;, custom voice macros
+ * (save/run/delete macro), Study-Mode notes, deep links, hand_to_user.
  */
 public final class InstantCommands {
     private static final Pattern POLITE = Pattern.compile(
-            "^(?:please\\s+|hey\\s+freefall[,\\s]+|freefall[,\\s]+|can you\\s+|could you\\s+)+",
+            "^(?:please\\s+|hey\\s+(?:skypilot|freefall)[,\\s]+|(?:skypilot|freefall)[,\\s]+|can you\\s+|could you\\s+)+",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PLEASE_SUFFIX = Pattern.compile("\\s+please[.!]*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern SCREENSHOT = Pattern.compile(
@@ -139,6 +140,29 @@ public final class InstantCommands {
                     + "(?:flashlight|torch)\\s+off\\s+karo|off\\s+(?:the\\s+)?(?:flashlight|torch)|"
                     + "टॉर्च\\s+(?:ऑफ़|ऑफ|बंद\\s+करो|बुझाओ)|फ्लैशलाइट\\s+(?:ऑफ़|ऑफ|बंद\\s+करो))$",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DELETE_MACRO = Pattern.compile(
+            "^(?:delete|remove|forget)\\s+macro\\s+(.+)$|^macro\\s+(.+?)\\s+"
+                    + "(?:hatao|hata\\s+do|delete|remove|mita\\s+do)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern STUDY_MODE_ON = Pattern.compile(
+            "^(?:study\\s+mode|padhai\\s+mode|study)\\s+(?:on|chalu|chalu\\s+karo|start|shuru)(?:\\s+karo)?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern STUDY_MODE_OFF = Pattern.compile(
+            "^(?:study\\s+mode|padhai\\s+mode|study)\\s+(?:off|band|band\\s+karo|stop)(?:\\s+karo)?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern STUDY_NOTE = Pattern.compile(
+            "^(?:study\\s+note|note|likho\\s+note|yaad\\s+rakho|remember|"
+                    + "note\\s+(?:karo|likho|save\\s+karo))\\s*[:\\-]?\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern DEEP_LINK = Pattern.compile(
+            "^(?:(?:open|kholo|khol\\s+do|launch|go\\s+to)\\s+)?"
+                    + "(?:deep\\s*link|deeplink|link|url)\\s*[:\\-]?\\s*(\\S+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern HAND_TO_USER = Pattern.compile(
+            "^(?:hand\\s*(?:it\\s*)?(?:over|off)?\\s*to\\s*(?:the\\s*)?user|"
+                    + "mujhe\\s+de\\s+do|main\\s+(?:khud|kar\\s+lunga|karunga)|"
+                    + "user\\s+ko\\s+do|pause\\s+karo)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private InstantCommands() {
     }
@@ -155,9 +179,74 @@ public final class InstantCommands {
         if (phrase.isEmpty()) {
             return null;
         }
+        String rawPhrase = raw.trim().replaceAll("(?i)^please\\s+", "").trim();
 
         String lower = phrase.toLowerCase(Locale.ROOT);
         try {
+            // Custom Voice Macros (v1.0.0).
+            VoiceMacros.Definition macroDef = VoiceMacros.parseDefinition(raw);
+            if (macroDef != null) {
+                JSONObject p = new JSONObject();
+                p.put("name", macroDef.name);
+                p.put("goal", macroDef.goal);
+                return cmd("define_macro", p);
+            }
+            Matcher deleteMacro = DELETE_MACRO.matcher(phrase);
+            if (deleteMacro.matches()) {
+                String name = deleteMacro.group(1) != null
+                        ? deleteMacro.group(1).trim() : deleteMacro.group(2).trim();
+                if (!name.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("name", VoiceMacros.normalizeName(stripQuotes(name)));
+                    return cmd("delete_macro", p);
+                }
+            }
+            String macroRun = VoiceMacros.parseInvocation(raw);
+            if (!macroRun.isEmpty()) {
+                JSONObject p = new JSONObject();
+                p.put("name", macroRun);
+                return cmd("run_macro", p);
+            }
+            // Study-Mode Voice Notes.
+            if (STUDY_MODE_ON.matcher(lower).matches()) {
+                return cmd("study_mode_on", new JSONObject());
+            }
+            if (STUDY_MODE_OFF.matcher(lower).matches()) {
+                return cmd("study_mode_off", new JSONObject());
+            }
+            Matcher studyNote = STUDY_NOTE.matcher(phrase);
+            if (studyNote.matches()) {
+                String note = stripQuotes(studyNote.group(1).trim());
+                if (!note.isEmpty()) {
+                    JSONObject p = new JSONObject();
+                    p.put("text", note);
+                    return cmd("study_note", p);
+                }
+            }
+            // Deep links / URLs (before open_app so URLs are not treated as apps).
+            Matcher deepLink = DEEP_LINK.matcher(rawPhrase);
+            if (deepLink.matches()) {
+                String uri = stripQuotes(deepLink.group(1).trim());
+                if (isDeepLinkUri(uri)) {
+                    JSONObject p = new JSONObject();
+                    p.put("uri", uri);
+                    return cmd("open_deep_link", p);
+                }
+            }
+            String candidateUri = stripQuotes(rawPhrase.replaceFirst(
+                    "(?i)^(?:open|kholo|khol\\s+do|launch|go\\s+to)\\s+", "").trim());
+            if (isDeepLinkUri(candidateUri)
+                    && !rawPhrase.toLowerCase(Locale.ROOT).startsWith("send ")
+                    && !rawPhrase.toLowerCase(Locale.ROOT).startsWith("share ")) {
+                JSONObject p = new JSONObject();
+                p.put("uri", candidateUri);
+                return cmd("open_deep_link", p);
+            }
+            if (HAND_TO_USER.matcher(lower).matches()) {
+                JSONObject p = new JSONObject();
+                p.put("reason", "user asked to take over");
+                return cmd("hand_to_user", p);
+            }
             if (SCREENSHOT.matcher(lower).matches()) {
                 return cmd("screenshot", new JSONObject());
             }
@@ -272,6 +361,13 @@ public final class InstantCommands {
                 if (text.isEmpty()) {
                     return null;
                 }
+                if (text.toLowerCase(Locale.ROOT).contains("search")
+                        || text.toLowerCase(Locale.ROOT).contains("dhundo")
+                        || text.toLowerCase(Locale.ROOT).contains("dikhao")
+                        || text.toLowerCase(Locale.ROOT).contains("kholo")
+                        || text.toLowerCase(Locale.ROOT).contains("jaakar")) {
+                    text = SearchQueryExtractor.cleanForType(text);
+                }
                 JSONObject p = new JSONObject();
                 p.put("text", text);
                 return cmd("type_text", p);
@@ -341,6 +437,17 @@ public final class InstantCommands {
         out.put("action", action);
         out.put("params", params);
         return out;
+    }
+
+    private static boolean isDeepLinkUri(String uri) {
+        if (uri == null || uri.isEmpty() || uri.contains(" ")) {
+            return false;
+        }
+        String lower = uri.toLowerCase(Locale.ROOT);
+        return uri.contains("://") || lower.startsWith("mailto:")
+                || lower.startsWith("tel:") || lower.startsWith("sms:")
+                || lower.startsWith("geo:") || lower.startsWith("market:")
+                || lower.startsWith("whatsapp:") || lower.startsWith("spotify:");
     }
 
     private static String stripQuotes(String text) {

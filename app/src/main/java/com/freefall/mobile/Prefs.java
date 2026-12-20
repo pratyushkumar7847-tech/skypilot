@@ -10,6 +10,10 @@ public final class Prefs {
     private static final String KEY_CONTINUOUS_MIC = "continuous_mic";
     private static final String KEY_VOICE_REPLIES = "voice_replies";
     private static final String KEY_LIVE_VIDEO_MODE = "live_video_mode";
+    private static final String KEY_VOICE_MACROS_JSON = "voice_macros_json";
+    private static final String KEY_STUDY_MODE = "study_mode";
+    private static final String KEY_LOCAL_MCP_ENABLED = "local_mcp_enabled";
+    private static final String KEY_PRO_VOICE_TYPING = "pro_voice_typing";
 
     private Prefs() {
     }
@@ -62,6 +66,58 @@ public final class Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_LIVE_VIDEO_MODE, enabled)
+                .apply();
+    }
+
+    /** Saved Custom Voice Macros JSON. */
+    public static String getVoiceMacrosJson(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getString(KEY_VOICE_MACROS_JSON, "");
+    }
+
+    public static void setVoiceMacrosJson(Context context, String json) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_VOICE_MACROS_JSON, json == null ? "" : json)
+                .apply();
+    }
+
+    /** Study Mode: voice notes append to /sdcard/Download/SkyPilot_Notes.md. */
+    public static boolean isStudyMode(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_STUDY_MODE, false);
+    }
+
+    public static void setStudyMode(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_STUDY_MODE, enabled)
+                .apply();
+    }
+
+    /** Local /mcp HTTP endpoint toggle on the loopback agent. Default ON. */
+    public static boolean isLocalMcpEnabled(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LOCAL_MCP_ENABLED, true);
+    }
+
+    public static void setLocalMcpEnabled(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_LOCAL_MCP_ENABLED, enabled)
+                .apply();
+    }
+
+    /** Pro Voice Typing: smart punctuation + sentence spacing. Default ON. */
+    public static boolean isProVoiceTyping(Context context) {
+        return context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PRO_VOICE_TYPING, true);
+    }
+
+    public static void setProVoiceTyping(Context context, boolean enabled) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PRO_VOICE_TYPING, enabled)
                 .apply();
     }
 }

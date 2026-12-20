@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="11"
-    android:versionName="0.8.0">
+    android:versionCode="12"
+    android:versionName="1.0.0">
 
     <!-- Floating bubble + on-device speech recognition -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Loopback agent plus optional direct Gemini HTTPS/RFC6455 WebSocket (Live mode). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Package visibility for the instant "open <app>" launcher (Android 11+). -->
     <queries>
@@ -48,6 +49,18 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating SkyPilot voice and live-screen agent orb" />
         </service>
+
+        <receiver
+            android:name=".SkyPilotWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/skypilot_widget_info" />
+        </receiver>
 
         <service
             android:name=".SkyPilotTileService"

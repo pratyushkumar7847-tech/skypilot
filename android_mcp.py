@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Freefall-Mobile v0.8.0: Zero-dependency Android Screen-Control MCP Server.
+"""SkyPilot v1.0.0: Zero-dependency Android Screen-Control MCP Server.
 
 The v0.1 ADB server needed a USB/Wi-Fi debugging bridge. v0.2 talks to the
-Freefall-Mobile Android app's own loopback agent on http://127.0.0.1:8765, so
+SkyPilot Android app's own loopback agent on http://127.0.0.1:8765, so
 no Wi-Fi, Wireless Debugging, ADB or root is required.
 
 Run as an MCP stdio server (for OpenCode, Antigravity, Claude Desktop, ...):
@@ -24,8 +24,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-VERSION = "0.8.0"
-SERVER_INFO = {"name": "freefall-mobile", "version": VERSION}
+VERSION = "1.0.0"
+SERVER_INFO = {"name": "skypilot", "version": VERSION}
 PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_URL = "http://127.0.0.1:8765"
 ROOT = Path(__file__).resolve().parent
@@ -57,16 +57,23 @@ def read_token_from_env(path: Optional[Path] = None) -> str:
 
 
 ACTIONS = (
-    "read_screen", "tap_text", "tap_xy", "tap_number", "long_press", "scroll_down",
+    "read_screen", "tap_text", "tap_xy", "tap_id", "tap_number", "long_press", "scroll_down",
     "scroll_up", "scroll_until_found", "back", "home", "recents", "notifications",
     "show_numbers", "hide_numbers", "type_text", "press_enter", "submit_search",
     "wait", "open_app", "screenshot", "volume_up", "volume_down", "mute",
-    "flashlight_on", "flashlight_off",
+    "flashlight_on", "flashlight_off", "update_plan", "zoom_region",
+    "open_deep_link", "hand_to_user",
+)
+MAX_PLAN_STEPS = 30
+MAX_AGENT_STEPS = 30
+LOCAL_VOICE_ACTIONS = (
+    "start_dictation", "stop_dictation", "define_macro", "run_macro",
+    "delete_macro", "study_note", "study_mode_on", "study_mode_off",
 )
 
 # Instant-command grammar, shared in spirit with the app's InstantCommands.java.
 _POLITE = re.compile(
-    r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I
+    r"^(?:please\s+|hey\s+(?:skypilot|freefall)[,\s]+|(?:skypilot|freefall)[,\s]+|can you\s+|could you\s+)+", re.I
 )
 _PLEASE_SUFFIX = re.compile(r"\s+please[.!]*$", re.I)
 _SCROLL_DOWN = re.compile(
@@ -160,6 +167,77 @@ _FLASHLIGHT_OFF = re.compile(
     r"टॉर्च\s+(?:ऑफ़|ऑफ|बंद\s+करो|बुझाओ)|फ्लैशलाइट\s+(?:ऑफ़|ऑफ|बंद\s+करो))$",
     re.I,
 )
+_MACRO_DEF_PATTERNS = (
+    re.compile(
+        r"^(?:save|learn|set|add)\s+macro\s+(?:named\s+)?([\w -]{1,40}?)\s*(?::|=|for|to|ke\s+liye)\s*(.+)$",
+        re.I,
+    ),
+    re.compile(
+        r"^(?:naya\s+)?macro\s+(?:banao|save\s+karo|bana\s+do|bana)\s+([\w -]{1,40}?)\s*(?::|=|\s+(?:ke\s+liye|for|to)\s+|\s+)(.+)$",
+        re.I,
+    ),
+    re.compile(r"^(?:save|learn|set|add)\s+macro\s+([\w -]{1,40}?)\s+(.+)$", re.I),
+)
+_MACRO_RUN_PREFIX = re.compile(r"^(?:run|play|start)\s+macro\s+(.+)$", re.I)
+_MACRO_RUN_SUFFIX = re.compile(
+    r"^macro\s+(.+?)\s+(?:chalao|chala\s+do|run\s+karo|run\s+kar\s+do|karo)$", re.I
+)
+_MACRO_RUN_BARE = re.compile(r"^macro\s+(.+)$", re.I)
+_MACRO_DELETE = re.compile(
+    r"^(?:delete|remove|forget)\s+macro\s+(.+)$|^macro\s+(.+?)\s+(?:hatao|hata\s+do|delete|remove|mita\s+do)$",
+    re.I,
+)
+_STUDY_MODE_ON = re.compile(
+    r"^(?:study\s+mode|padhai\s+mode|study)\s+(?:on|chalu|chalu\s+karo|start|shuru)(?:\s+karo)?$", re.I
+)
+_STUDY_MODE_OFF = re.compile(
+    r"^(?:study\s+mode|padhai\s+mode|study)\s+(?:off|band|band\s+karo|stop)(?:\s+karo)?$", re.I
+)
+_STUDY_NOTE = re.compile(
+    r"^(?:study\s+note|note|likho\s+note|yaad\s+rakho|remember|note\s+(?:karo|likho|save\s+karo))\s*[:\-]?\s*(.+)$",
+    re.I,
+)
+_DEEP_LINK = re.compile(
+    r"^(?:(?:open|kholo|khol\s+do|launch|go\s+to)\s+)?(?:deep\s*link|deeplink|link|url)\s*[:\-]?\s*(\S+)$",
+    re.I,
+)
+_HAND_TO_USER = re.compile(
+    r"^(?:hand\s*(?:it\s*)?(?:over|off)?\s*to\s*(?:the\s*)?user|mujhe\s+de\s+do|"
+    r"main\s+(?:khud|kar\s+lunga|karunga)|user\s+ko\s+do|pause\s+karo)$",
+    re.I,
+)
+_PLATFORM = (
+    r"(?:youtube|yt|google|chrome|browser|amazon|flipkart|spotify|instagram|"
+    r"facebook|twitter|whatsapp|play\s*store|maps|zomato|swiggy|netflix|linkedin|reddit|songs?|videos?)"
+)
+_LOC = r"(?:mein|me|par|pe|per|on|andar|inside|in)"
+_GO = r"(?:jaakar|jaa\s*kar|jaake|ja\s*kar|jake|ja)"
+_FILLER = (
+    r"(?:karo|kar\s*do|kar\s*de|kar|kijiye|karke|dikhao|dikha\s*do|dikha|"
+    r"kholo|khol\s*do|khol|chalao|chala\s*do|play\s*karo|play|dekhao|dekhna|batao|bata\s*do|please|zara|thoda)"
+)
+_SEARCH_PREFIXES = (
+    re.compile(r"^" + _PLATFORM + r"\s+" + _LOC + r"\s+" + _GO + r"\s+", re.I),
+    re.compile(r"^" + _PLATFORM + r"\s+" + _LOC + r"\s+", re.I),
+    re.compile(r"^(?:on|in|via|using)\s+" + _PLATFORM + r"\s+", re.I),
+    re.compile(r"^(?:" + _GO + r"|open\s+karke|khol\s+karke|kholke)\s+", re.I),
+    re.compile(r"^(?:kholo|khol\s*do|khol|open(?:\s+up)?)\s+", re.I),
+    re.compile(r"^" + _PLATFORM + r"\s+", re.I),
+    re.compile(
+        r"^(?:jara\s+|zara\s+)?(?:search(?:\s+for)?|dhundo|dhondo|khojo|khoj|find|lookup|look\s*up)"
+        r"(?:\s+(?:karo|kar\s*do|kar\s*de|kar|kijiye|karke|for|on|in|par|pe|mein|me))*\s+",
+        re.I,
+    ),
+)
+_SEARCH_SUFFIXES = (
+    re.compile(r"\s+" + _LOC + r"\s+" + _PLATFORM + r"\s*$", re.I),
+    re.compile(r"\s+(?:" + _LOC + r"|on|in|via|using)\s+" + _PLATFORM + r"\s*$", re.I),
+    re.compile(r"\s+(?:search|dhundo|dhondo|khojo|khoj|find|lookup|look\s*up)"
+               r"(?:\s+" + _FILLER + r")*\s*$", re.I),
+    re.compile(r"\s+" + _FILLER + r"\s*$", re.I),
+    re.compile(r"\s+please[.!]*\s*$", re.I),
+    re.compile(r"\s+" + _PLATFORM + r"\s*$", re.I),
+)
 _TAP_WORD = r"(?:tap|tab|top|tep|dab|tip|cap|click|clik|press|pres|daba|dabao|" \
     r"टैप|टैब|क्लिक|दबाओ)"
 _TAP_XY = re.compile(r"^" + _TAP_WORD + r"\s+(?:at\s+)?(\d{1,5})\s+(\d{1,5})$", re.I)
@@ -229,14 +307,113 @@ def dictation_stop(text: str) -> bool:
     return bool(_STOP_DICTATION.match(phrase))
 
 
+def clean_search_query(raw: str) -> str:
+    """Clean Search Query Extractor Rule (v1.0.0).
+
+    Strips wrappers/fillers like "YouTube mein jaakar search karo",
+    "dikhao", "kholo" so type_text types only clean search keywords.
+    """
+    if not raw:
+        return ""
+    original = strip_quotes(raw.strip())
+    if not original:
+        return ""
+    text = original
+    changed = False
+    for _ in range(12):
+        previous = text
+        for pattern in _SEARCH_PREFIXES:
+            updated = pattern.sub("", text, count=1).strip()
+            if updated != text:
+                changed = True
+                text = updated
+        for pattern in _SEARCH_SUFFIXES:
+            updated = pattern.sub("", text, count=1).strip()
+            if updated != text:
+                changed = True
+                text = updated
+        if text == previous or not text:
+            break
+    text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"^[\-:,.\s]+|[\-:,.\s]+$", "", text).strip()
+    if not text:
+        return strip_quotes(original)
+    return text if changed else strip_quotes(original)
+
+
+def extract_search_query(raw: str) -> str:
+    """Alias for clean_search_query (clean keywords only)."""
+    return clean_search_query(raw)
+
+
+_BLOCKED_URI_SCHEMES = ("file:", "javascript:", "content:", "data:", "vbscript:")
+
+
+def _is_deep_link_uri(uri: str) -> bool:
+    if not uri or any(ch.isspace() for ch in uri):
+        return False
+    lowered = uri.lower()
+    if lowered.startswith(_BLOCKED_URI_SCHEMES):
+        return False
+    return (
+        "://" in uri
+        or lowered.startswith(("mailto:", "tel:", "sms:", "geo:", "market:", "whatsapp:", "spotify:"))
+    )
+
+
 def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
-    """Freefall-style instant command: local grammar, under a millisecond."""
+    """SkyPilot-style instant command: local grammar, under a millisecond."""
     if not raw:
         return None
+    raw_phrase = re.sub(r"^please\s+", "", raw.strip(), flags=re.I).strip()
     phrase = _prepare_phrase(raw)
     if not phrase:
         return None
     lower = phrase.lower()
+    # Deep links / URLs before open_app so URLs are not treated as apps.
+    deep = _DEEP_LINK.match(raw_phrase)
+    if deep:
+        uri = strip_quotes(deep.group(1).strip())
+        if _is_deep_link_uri(uri):
+            return {"action": "open_deep_link", "params": {"uri": uri}}
+    candidate_uri = strip_quotes(re.sub(
+        r"^(?:open|kholo|khol\s+do|launch|go\s+to)\s+", "", raw_phrase, flags=re.I
+    ).strip())
+    if _is_deep_link_uri(candidate_uri):
+        return {"action": "open_deep_link", "params": {"uri": candidate_uri}}
+    # Custom voice macros.
+    for pattern in _MACRO_DEF_PATTERNS:
+        m = pattern.match(raw_phrase)
+        if m:
+            name = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", m.group(1).lower())).strip()
+            goal = m.group(2).strip()
+            if name and goal:
+                return {"action": "define_macro", "params": {"name": name, "goal": goal}}
+    m = _MACRO_DELETE.match(raw_phrase)
+    if m:
+        name = (m.group(1) or m.group(2) or "").strip().strip("'\"")
+        name = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", name.lower())).strip()
+        if name:
+            return {"action": "delete_macro", "params": {"name": name}}
+    m = (_MACRO_RUN_PREFIX.match(raw_phrase) or _MACRO_RUN_SUFFIX.match(raw_phrase)
+         or _MACRO_RUN_BARE.match(raw_phrase))
+    if m:
+        name = m.group(1).strip()
+        name = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", name.lower())).strip()
+        if name:
+            return {"action": "run_macro", "params": {"name": name}}
+    # Study-Mode Voice Notes.
+    if _STUDY_MODE_ON.match(lower):
+        return {"action": "study_mode_on", "params": {}}
+    if _STUDY_MODE_OFF.match(lower):
+        return {"action": "study_mode_off", "params": {}}
+    m = _STUDY_NOTE.match(phrase)
+    if m:
+        note = strip_quotes(m.group(1).strip())
+        if note:
+            return {"action": "study_note", "params": {"text": note}}
+    if _HAND_TO_USER.match(lower):
+        return {"action": "hand_to_user", "params": {"reason": "user asked to take over"}}
     if _SCREENSHOT.match(lower):
         return {"action": "screenshot", "params": {}}
     if _READ.match(lower):
@@ -305,6 +482,11 @@ def instant_parse(raw: str) -> Optional[Dict[str, Any]]:
     if m:
         text = strip_quotes(m.group(1).strip())
         if text:
+            lowered = text.lower()
+            if any(hint in lowered for hint in (
+                "search", "dhundo", "dhondo", "khojo", "dikhao", "kholo", "jaakar", "find"
+            )):
+                text = clean_search_query(text)
             return {"action": "type_text", "params": {"text": text}}
         return None
     m = _TAP_TEXT.match(phrase)
@@ -352,8 +534,8 @@ def http_json(base_url: str, method: str, path: str, body: Optional[Dict[str, An
             "ok": False,
             "offline": True,
             "error": (
-                f"Cannot reach Freefall-Mobile at {base_url} ({reason}). "
-                "Enable the app's Accessibility service 'Freefall Screen Agent' and keep the app installed."
+                f"Cannot reach SkyPilot at {base_url} ({reason}). "
+                "Enable the app's Accessibility service 'SkyPilot Screen Agent' and keep the app installed."
             ),
         }
     try:
@@ -401,7 +583,7 @@ _DRY = {
 }
 
 TOOLS: List[Dict[str, Any]] = [
-    {"name": "phone_health", "description": "Check whether the local Freefall-Mobile agent is reachable on 127.0.0.1:8765.",
+    {"name": "phone_health", "description": "Check whether the local SkyPilot agent is reachable on 127.0.0.1:8765.",
      "inputSchema": _schema()},
     {"name": "read_screen", "description": "Read visible screen elements (text, descriptions, buttons, tap centers, bounds).",
      "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
@@ -430,7 +612,34 @@ TOOLS: List[Dict[str, Any]] = [
                              "dry_run": _DRY["dry_run"]})},
     {"name": "open_app", "description": "Launch an installed app by name (case-insensitive fuzzy match, e.g. 'open Chrome').",
      "inputSchema": _schema({"app": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["app"])},
-    {"name": "instant_cmd", "description": "Freefall-style instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen').",
+    {"name": "tap_id", "description": "Tap the Set-of-Mark element [id] from the annotated screenshot or element list.",
+     "inputSchema": _schema({"id": {"type": "integer"}, **_DRY}, ["id"])},
+    {"name": "scroll_until_found", "description": "Scroll down up to 4 times until visible text appears.",
+     "inputSchema": _schema({"text": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["text"])},
+    {"name": "notifications", "description": "Open the Android notification shade.",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "show_numbers", "description": "Show numbered badges on visible clickable elements.",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "hide_numbers", "description": "Hide numbered badges.",
+     "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "volume_up", "description": "Raise media volume.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "volume_down", "description": "Lower media volume.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "mute", "description": "Mute media volume.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "flashlight_on", "description": "Turn the flashlight on safely.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "flashlight_off", "description": "Turn the flashlight off safely.", "inputSchema": _schema({"dry_run": _DRY["dry_run"]})},
+    {"name": "update_plan", "description": "Update the agent self-checklist (up to 30 steps) with optional progress.",
+     "inputSchema": _schema({"steps": {"type": "array", "items": {"type": "string"}, "maxItems": 30},
+                             "current_step": {"type": "integer", "default": 0},
+                             "dry_run": _DRY["dry_run"]})},
+    {"name": "zoom_region", "description": "Crop and zoom a screen region 2x for tiny text (x1,y1,x2,y2).",
+     "inputSchema": _schema({"x1": {"type": "integer"}, "y1": {"type": "integer"},
+                             "x2": {"type": "integer"}, "y2": {"type": "integer"},
+                             "dry_run": _DRY["dry_run"]}, ["x1", "y1", "x2", "y2"])},
+    {"name": "open_deep_link", "description": "Open a deep link or URL with an allowed scheme (https://, mailto:, tel:, ...).",
+     "inputSchema": _schema({"uri": {"type": "string"}, "dry_run": _DRY["dry_run"]}, ["uri"])},
+    {"name": "hand_to_user", "description": "Pause the task and hand control to the user for password/OTP/banking steps.",
+     "inputSchema": _schema({"reason": {"type": "string"}, "dry_run": _DRY["dry_run"]})},
+    {"name": "instant_cmd", "description": "SkyPilot instant command (e.g. 'scroll down', 'tap Settings', 'back', 'read screen', 'open link https://...', 'save macro morning ...').",
      "inputSchema": _schema({"phrase": {"type": "string"}, "dry_run": _DRY["dry_run"], "confirm": _DRY["confirm"]}, ["phrase"])},
     {"name": "decide", "description": "Fast local planner: maps an instant phrase to one phone action, or reports that the request needs a model.",
      "inputSchema": _schema({"text": {"type": "string"}}, ["text"])},
@@ -464,8 +673,46 @@ def call_tool(base_url: str, name: str, args: Dict[str, Any], token: str = "") -
         ms = max(500, min(4000, int(args.get("ms", 1000))))
         return agent_command(base_url, "wait", dry_run=bool(args.get("dry_run", False)),
                              confirm=confirm, params={"ms": ms}, token=token)
-    if name in ("scroll_down", "scroll_up", "back", "home", "recents"):
+    if name in ("scroll_down", "scroll_up", "back", "home", "recents",
+                "notifications", "show_numbers", "hide_numbers", "volume_up",
+                "volume_down", "mute", "flashlight_on", "flashlight_off"):
         return agent_command(base_url, name, dry_run=dry, confirm=confirm, token=token)
+    if name == "tap_id":
+        tid = int(args.get("id", args.get("target_id", 0)))
+        if tid <= 0:
+            return {"ok": False, "error": "tap_id requires a positive id"}
+        return agent_command(base_url, "tap_id", dry_run=dry, confirm=confirm,
+                             params={"id": tid}, token=token)
+    if name == "scroll_until_found":
+        return agent_command(base_url, "scroll_until_found", dry_run=dry, confirm=confirm,
+                             params={"text": str(args.get("text", ""))}, token=token)
+    if name == "update_plan":
+        steps = args.get("steps") or args.get("plan") or []
+        if not isinstance(steps, list):
+            return {"ok": False, "error": "update_plan steps must be a list"}
+        steps = [str(s).strip() for s in steps if str(s).strip()][:MAX_PLAN_STEPS]
+        return agent_command(base_url, "update_plan", dry_run=dry, confirm=confirm,
+                             params={"steps": steps,
+                                     "current_step": max(0, int(args.get("current_step", 0)))},
+                             token=token)
+    if name == "zoom_region":
+        try:
+            region = {k: int(args.get(k, -1)) for k in ("x1", "y1", "x2", "y2")}
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "zoom_region coordinates must be integers"}
+        if any(v < 0 for v in region.values()):
+            return {"ok": False, "error": "zoom_region requires non-negative x1,y1,x2,y2"}
+        return agent_command(base_url, "zoom_region", dry_run=dry, confirm=confirm,
+                             params=region, token=token)
+    if name == "open_deep_link":
+        uri = str(args.get("uri", args.get("url", ""))).strip()
+        if not _is_deep_link_uri(uri):
+            return {"ok": False, "error": "open_deep_link requires an allowed uri with a scheme"}
+        return agent_command(base_url, "open_deep_link", dry_run=dry, confirm=confirm,
+                             params={"uri": uri}, token=token)
+    if name == "hand_to_user":
+        return agent_command(base_url, "hand_to_user", dry_run=dry, confirm=confirm,
+                             params={"reason": str(args.get("reason", ""))}, token=token)
     if name == "type_text":
         return agent_command(base_url, "type_text", dry_run=dry, confirm=confirm,
                              params={"text": str(args.get("text", ""))}, token=token)
@@ -479,7 +726,7 @@ def call_tool(base_url: str, name: str, args: Dict[str, Any], token: str = "") -
         if parsed is None:
             return {"ok": False, "error": f"not an instant command: {phrase!r}",
                     "hint": "Use a model or decide for natural language."}
-        if parsed["action"] in ("start_dictation", "stop_dictation"):
+        if parsed["action"] in LOCAL_VOICE_ACTIONS:
             return {"ok": True, **parsed, "tier": "local-planner"}
         return agent_command(base_url, parsed["action"], dry_run=dry, confirm=confirm,
                              params=parsed["params"], token=token)
@@ -539,7 +786,7 @@ def _handle(base_url: str, req: Dict[str, Any], token: str = "") -> Optional[Dic
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Freefall-Mobile v0.8.0 MCP server (loopback HTTP transport)")
+    parser = argparse.ArgumentParser(description="SkyPilot v1.0.0 MCP server (loopback HTTP transport)")
     parser.add_argument("--url", default=DEFAULT_URL, help="agent base URL (default %(default)s)")
     parser.add_argument("--token", default=None,
                         help="bearer token (default: SKY_PILOT_TOKEN from .env)")
@@ -547,7 +794,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--version", action="store_true", help="print version and exit")
     args = parser.parse_args(argv)
     if args.version:
-        print(f"freefall-mobile {VERSION}")
+        print(f"skypilot {VERSION}")
         return 0
     token = args.token if args.token is not None else read_token_from_env()
     if args.health:

@@ -266,9 +266,201 @@ class InstantCommandSmokeTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNotNone(brain_bridge.risk_reason("tap_text", text))
 
-    def test_version_080(self):
-        self.assertEqual(android_mcp.VERSION, "0.8.0")
-        self.assertEqual(brain_bridge.VERSION, "0.8.0")
+    def test_v1_clean_search_query_extractor(self):
+        cases = [
+            ("YouTube mein jaakar search karo cricket score dikhao", "cricket score"),
+            ("Google par weather today search karo", "weather today"),
+            ("search karo opencv tutorial", "opencv tutorial"),
+            ("kholo python notes dikhao", "python notes"),
+            ("google par best laptops dikhao please", "best laptops"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(android_mcp.clean_search_query(raw), expected)
+                self.assertEqual(android_mcp.extract_search_query(raw), expected)
+        parsed = android_mcp.instant_parse(
+            "type YouTube mein jaakar search karo cricket score dikhao")
+        self.assertEqual(parsed["action"], "type_text")
+        self.assertEqual(parsed["params"], {"text": "cricket score"})
+
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        out = brain_bridge.execute(phone, {
+            "action": "type_text",
+            "params": {"text": "YouTube mein jaakar search karo cricket score dikhao"},
+        })
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["text"], "cricket score")
+
+    def test_v1_macros_study_deeplink_and_handoff(self):
+        self.assertEqual(
+            android_mcp.instant_parse("save macro morning open youtube search news"),
+            {"action": "define_macro",
+             "params": {"name": "morning", "goal": "open youtube search news"}},
+        )
+        colon = android_mcp.instant_parse("macro banao evening: open spotify")
+        self.assertEqual(colon["action"], "define_macro")
+        self.assertEqual(colon["params"]["name"], "evening")
+        self.assertEqual(colon["params"]["goal"], "open spotify")
+        self.assertEqual(
+            android_mcp.instant_parse("macro morning chalao"),
+            {"action": "run_macro", "params": {"name": "morning"}},
+        )
+        self.assertEqual(
+            android_mcp.instant_parse("delete macro morning"),
+            {"action": "delete_macro", "params": {"name": "morning"}},
+        )
+        self.assertEqual(android_mcp.instant_parse("study mode on")["action"], "study_mode_on")
+        self.assertEqual(android_mcp.instant_parse("study mode off")["action"], "study_mode_off")
+        note = android_mcp.instant_parse("note chapter 1 thermodynamics")
+        self.assertEqual(note["action"], "study_note")
+        self.assertEqual(note["params"]["text"], "chapter 1 thermodynamics")
+        deep = android_mcp.instant_parse("open link https://example.com/a?b=1")
+        self.assertEqual(deep, {"action": "open_deep_link",
+                                "params": {"uri": "https://example.com/a?b=1"}})
+        self.assertEqual(android_mcp.instant_parse("hand over to user")["action"], "hand_to_user")
+        self.assertEqual(android_mcp.instant_parse("mujhe de do")["action"], "hand_to_user")
+
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        for phrase in (
+            "save macro morning open youtube search news",
+            "run macro morning",
+            "delete macro morning",
+            "study note chapter 1",
+            "study mode on",
+            "study mode off",
+        ):
+            decision = android_mcp.instant_parse(phrase)
+            out = brain_bridge.execute(phone, decision)
+            self.assertTrue(out["ok"], phrase)
+            self.assertEqual(out["mode"], "local-voice", phrase)
+        self.assertEqual(phone.calls, [])
+        out = brain_bridge.execute(phone, deep)
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "open_deep_link")
+        self.assertEqual(phone.calls[-1]["uri"], "https://example.com/a?b=1")
+        out = brain_bridge.execute(phone, android_mcp.instant_parse("hand over to user"))
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["action"], "hand_to_user")
+
+    def test_v1_agent_actions_validate_and_execute(self):
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        for action in ("tap_id", "update_plan", "zoom_region", "open_deep_link", "hand_to_user"):
+            self.assertIn(action, android_mcp.ACTIONS)
+        out = brain_bridge.execute(phone, {"action": "tap_id", "params": {"id": 3}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["id"], 3)
+        out = brain_bridge.execute(phone, {"action": "tap_id", "params": {"id": 0}})
+        self.assertFalse(out["ok"])
+        steps = [f"step {i}" for i in range(1, 5)]
+        out = brain_bridge.execute(phone, {
+            "action": "update_plan",
+            "params": {"steps": steps, "current_step": 99},
+        })
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["steps"], steps)
+        self.assertEqual(phone.calls[-1]["current_step"], 4)
+        too_many = [f"step {i}" for i in range(1, 32)]
+        out = brain_bridge.execute(phone, {"action": "update_plan",
+                                           "params": {"steps": too_many}})
+        self.assertFalse(out["ok"])
+        out = brain_bridge.execute(phone, {
+            "action": "zoom_region",
+            "params": {"x1": 10, "y1": 20, "x2": 110, "y2": 220},
+        })
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["x1"], 10)
+        self.assertEqual(phone.calls[-1]["y2"], 220)
+        out = brain_bridge.execute(phone, {
+            "action": "zoom_region",
+            "params": {"x1": 10, "y1": 20, "x2": 12, "y2": 22},
+        })
+        self.assertFalse(out["ok"])
+        for uri in ("file:///etc/passwd", "javascript:alert(1)", "not a url"):
+            out = brain_bridge.execute(phone, {"action": "open_deep_link",
+                                               "params": {"uri": uri}})
+            self.assertFalse(out["ok"], uri)
+        out = brain_bridge.execute(phone, {"action": "open_deep_link",
+                                           "params": {"uri": "mailto:test@example.com"}})
+        self.assertTrue(out["ok"])
+        self.assertEqual(phone.calls[-1]["uri"], "mailto:test@example.com")
+
+    def test_v1_tainted_and_send_post_delete_safety(self):
+        for text in ("Post", "Post comment", "Publish", "Share", "Send message",
+                     "Delete account"):
+            with self.subTest(text=text):
+                self.assertIsNotNone(brain_bridge.risk_reason("tap_text", text))
+                self.assertTrue(brain_bridge.is_send_post_delete("tap_text", text))
+        self.assertTrue(brain_bridge.is_send_post_delete("type_text", "send message"))
+        self.assertFalse(brain_bridge.is_send_post_delete("tap_text", "Settings"))
+        self.assertTrue(brain_bridge.is_sensitive_label("Enter OTP"))
+        self.assertTrue(brain_bridge.is_sensitive_label("Bank password"))
+        self.assertFalse(brain_bridge.is_sensitive_label("Search"))
+        self.assertIn("hand_to_user", android_mcp.ACTIONS)
+        self.assertIn("open_deep_link", android_mcp.ACTIONS)
+        self.assertIn("zoom_region", android_mcp.ACTIONS)
+        self.assertIn("update_plan", android_mcp.ACTIONS)
+
+        class FakePhone:
+            def __init__(self):
+                self.calls = []
+
+            def command(self, body):
+                self.calls.append(body)
+                return {"ok": True, "action": body.get("action")}
+
+        phone = FakePhone()
+        out = brain_bridge.execute(
+            phone,
+            {"action": "type_text", "params": {"text": "hello"}, "tainted": True},
+            assume_yes=True,
+        )
+        self.assertTrue(out["ok"])
+        self.assertTrue(phone.calls[-1].get("tainted"))
+        out = brain_bridge.execute(
+            phone,
+            {"action": "tap_text", "params": {"text": "Post comment"}},
+            assume_yes=False,
+            input_fn=lambda _: "n",
+        )
+        self.assertFalse(out["ok"])
+        self.assertTrue(out.get("cancelled"))
+
+    def test_version_100(self):
+        self.assertEqual(android_mcp.VERSION, "1.0.0")
+        self.assertEqual(brain_bridge.VERSION, "1.0.0")
+        self.assertEqual(android_mcp.SERVER_INFO["name"], "skypilot")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".github", "workflows", "build_apk.yml"),
+                  encoding="utf-8") as fh:
+            workflow = fh.read()
+        self.assertIn("tag_name: v1.0.0", workflow)
+        self.assertIn("ANDROID_KEYSTORE_BASE64", workflow)
+        self.assertIn("assembleRelease", workflow)
+        self.assertIn("assembleDebug", workflow)
 
 
 if __name__ == "__main__":

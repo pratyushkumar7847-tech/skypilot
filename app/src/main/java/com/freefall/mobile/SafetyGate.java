@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
  * or enter credentials require an explicit confirmation ({"confirm": true}).
  * Dry-run is handled by the caller and never performs the action.
  *
- * v0.8.0 also provides the Banking / UPI Auto-Shield: known banking, UPI,
+ * v1.0.0 also provides the Banking / UPI Auto-Shield: known banking, UPI,
  * payment and wallet packages (plus any active screen with a password input
  * field) are treated as protected. While protected, screenshots are paused
  * and chat memory writes are skipped.
@@ -40,6 +40,8 @@ public final class SafetyGate {
             "\\b("
                     + "pay|pays|paying|payment|payments|checkout|purchase|purchases|purchasing|buy|buys|buying|"
                     + "send|sends|sending|sent|submit|submits|submitting|forward|forwards|forwarding|"
+                    + "post|posts|posting|publish|publishes|publishing|tweet|tweets|tweeting|share|shares|sharing|"
+                    + "comment|comments|commenting|reply|replies|replying|"
                     + "delete|deletes|deleting|deletion|remove|removes|removing|erase|erases|erasing|trash|"
                     + "uninstall|uninstalls|uninstalling|format|factory reset|"
                     + "transfer|transfers|transferring|wire|wires|"
@@ -115,6 +117,38 @@ public final class SafetyGate {
 
     public static boolean isRisky(String action, String text) {
         return riskReason(action, text) != null;
+    }
+
+    private static final Pattern SEND_POST_DELETE = Pattern.compile(
+            "\\b(send|sends|sending|post|posts|posting|publish|publishes|publishing|tweet|tweets|"
+                    + "share|shares|sharing|comment|comments|delete|deletes|deleting|remove|removes|"
+                    + "removing|erase|erases|erasing|bhejo|hatao)\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    /** True for Send/Post/Delete style actions eligible for the 3s countdown. */
+    public static boolean isSendPostDelete(String action, String text) {
+        if (text != null && SEND_POST_DELETE.matcher(text).find()) {
+            return true;
+        }
+        if (action == null) {
+            return false;
+        }
+        String lower = action.toLowerCase(Locale.ROOT);
+        return lower.contains("send") || lower.contains("post") || lower.contains("delete");
+    }
+
+    /** Password / OTP / banking labels always pause and hand control to the user. */
+    public static boolean isSensitiveLabel(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        return lower.contains("password") || lower.contains("passcode")
+                || lower.contains("otp") || lower.contains("one-time")
+                || lower.contains("verification code") || lower.contains("upi")
+                || lower.contains("net banking") || lower.contains("netbanking")
+                || lower.contains("bank") || lower.contains("pin")
+                || lower.contains("पासवर्ड") || lower.contains("ओटीपी");
     }
 
     public static String shortText(String text) {

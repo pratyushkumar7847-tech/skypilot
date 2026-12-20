@@ -135,7 +135,7 @@ public final class LiveWebSocketClient {
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Key: " + key + "\r\n"
                 + "Sec-WebSocket-Version: 13\r\n"
-                + "User-Agent: SkyPilot/0.8.0\r\n"
+                + "User-Agent: SkyPilot/1.0.0\r\n"
                 + "\r\n";
         synchronized (sendLock) {
             out.write(request.getBytes(StandardCharsets.US_ASCII));

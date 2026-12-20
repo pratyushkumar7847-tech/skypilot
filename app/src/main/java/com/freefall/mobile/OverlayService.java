@@ -107,6 +107,9 @@ public class OverlayService extends Service {
     private boolean confirmPending = false;
     private Runnable pendingConfirmAction;
     private Runnable pendingCancelAction;
+    private Runnable confirmCountdownRunnable;
+    private String earlyLaunchApp = "";
+    private String earlyLaunchPending = "";
     private SpeechRecognizer speechRecognizer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean screenReceiverRegistered = false;
@@ -149,8 +152,7 @@ public class OverlayService extends Service {
     }
 
     private final Runnable restartListeningRunnable = () -> {
-        if (!isPinnedOrSessionActive() || listening || speaking || actionRunning
-                || (activeAgentRunner != null && !confirmPending)) {
+        if (!isPinnedOrSessionActive() || listening || speaking || actionRunning) {
             return;
         }
         if (tucked && !micPinnedOn) {
@@ -212,6 +214,7 @@ public class OverlayService extends Service {
         activeInstance = this;
         serviceRunning = true;
         requestTileRefresh();
+        SkyPilotWidgetProvider.updateAll(this);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         bubbleSize = dp(84);
         edgeMargin = dp(6);
@@ -347,6 +350,7 @@ public class OverlayService extends Service {
         }
         serviceRunning = false;
         requestTileRefresh();
+        SkyPilotWidgetProvider.updateAll(this);
         super.onDestroy();
     }
 
@@ -707,8 +711,7 @@ public class OverlayService extends Service {
         if (!isPinnedOrSessionActive() || liveModeActive) {
             return;
         }
-        if (listening || speaking || actionRunning
-                || (activeAgentRunner != null && !confirmPending)) {
+        if (listening || speaking || actionRunning) {
             return;
         }
         if (micPinnedOn) {
@@ -758,11 +761,12 @@ public class OverlayService extends Service {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN");
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "en-IN");
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8000L);
             intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L);
             intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+            earlyLaunchPending = "";
             speechRecognizer.startListening(intent);
         } catch (Exception e) {
             Log.e(TAG, "speech start failed", e);
@@ -940,6 +944,15 @@ public class OverlayService extends Service {
 
             @Override
             public void onRmsChanged(float rmsdB) {
+                if (generation != recognizerGeneration) {
+                    return;
+                }
+                float level = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
+                mainHandler.post(() -> {
+                    if (bubble != null && generation == recognizerGeneration) {
+                        bubble.setInputLevel(level);
+                    }
+                });
             }
 
             @Override
@@ -1074,6 +1087,21 @@ public class OverlayService extends Service {
 
             @Override
             public void onPartialResults(android.os.Bundle partialResults) {
+                if (generation != recognizerGeneration || partialResults == null
+                        || speaking || !listening || !isPinnedOrSessionActive()) {
+                    return;
+                }
+                lastRecognizerEventMs = SystemClock.elapsedRealtime();
+                ArrayList<String> partialMatches = partialResults.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION);
+                if (partialMatches == null || partialMatches.isEmpty()) {
+                    return;
+                }
+                String partial = partialMatches.get(0);
+                if (partial == null || partial.trim().isEmpty()) {
+                    return;
+                }
+                maybeEarlyLaunchFromPartial(partial);
             }
 
             @Override
@@ -1120,6 +1148,9 @@ public class OverlayService extends Service {
      */
     private void routeUtterance(final String transcript) {
         String trimmed = transcript == null ? "" : transcript.trim();
+        if (bubble != null) {
+            bubble.setInputLevel(0f);
+        }
         if (trimmed.isEmpty()) {
             continueAfterTurn(SILENCE_RESTART_MS);
             return;
@@ -1138,6 +1169,19 @@ public class OverlayService extends Service {
             continueAfterTurn(SILENCE_RESTART_MS);
             return;
         }
+        if (activeAgentRunner != null) {
+            if (isCorrectionPhrase(trimmed)) {
+                String rejected = correctionTargetFrom(trimmed);
+                activeAgentRunner.correct(rejected);
+                toast("Theek hai, wapas ja raha hoon");
+                setOrbState(JellyOrbView.State.THINKING);
+                continueAfterTurn(SILENCE_RESTART_MS);
+                return;
+            }
+            toast("SkyPilot kaam kar raha hai...");
+            continueAfterTurn(RESTART_BACKOFF_MS);
+            return;
+        }
         ChatStore.logUser(this, trimmed);
         if (isVoiceHideAlias(trimmed)) {
             hideOrbByVoice();
@@ -1146,6 +1190,23 @@ public class OverlayService extends Service {
         JSONObject instant = InstantCommands.parse(trimmed);
         if (instant != null) {
             String action = instant.optString("action", "");
+            if (handleLocalInstant(action, instant)) {
+                return;
+            }
+            if ("open_app".equals(action)) {
+                JSONObject p = instant.optJSONObject("params");
+                String app = p == null ? "" : p.optString("app", "");
+                if (!earlyLaunchApp.isEmpty() && !app.isEmpty()
+                        && VoiceMacros.normalizeName(earlyLaunchApp)
+                        .equals(VoiceMacros.normalizeName(app))) {
+                    earlyLaunchApp = "";
+                    setOrbState(JellyOrbView.State.DONE);
+                    toast("Opened " + app);
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                    return;
+                }
+                earlyLaunchApp = "";
+            }
             if ("start_dictation".equals(action) || "type_text".equals(action)) {
                 if (handleDictation(trimmed)) {
                     return;
@@ -1355,6 +1416,15 @@ public class OverlayService extends Service {
         });
         activeAgentRunner = runner;
         runner.start();
+        // Keep the mic available during the run so the user can interrupt
+        // mid-task with "wo nahi" / "not that" corrections.
+        if (isPinnedOrSessionActive()) {
+            mainHandler.postDelayed(() -> {
+                if (activeAgentRunner != null && isPinnedOrSessionActive()) {
+                    startListening(false);
+                }
+            }, 180L);
+        }
     }
 
     // ------------------------------------------------------ Gemini Live mode
@@ -1536,6 +1606,199 @@ public class OverlayService extends Service {
         }
     }
 
+    private boolean handleLocalInstant(String action, JSONObject instant) {
+        if (instant == null || action == null) {
+            return false;
+        }
+        JSONObject params = instant.optJSONObject("params");
+        if (params == null) {
+            params = new JSONObject();
+        }
+        try {
+            if ("define_macro".equals(action)) {
+                JSONObject saved = VoiceMacros.save(this,
+                        params.optString("name", ""), params.optString("goal", ""));
+                if (saved == null) {
+                    toast("Macro save failed");
+                } else {
+                    toast("Macro saved: " + saved.optString("name", ""));
+                    setOrbState(JellyOrbView.State.DONE);
+                }
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("delete_macro".equals(action)) {
+                boolean deleted = VoiceMacros.delete(this, params.optString("name", ""));
+                toast(deleted ? "Macro deleted" : "Macro not found");
+                setOrbState(deleted ? JellyOrbView.State.DONE : JellyOrbView.State.ERROR);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("run_macro".equals(action)) {
+                String name = params.optString("name", "");
+                JSONObject plan = VoiceMacros.planFor(this, name);
+                if (plan == null) {
+                    toast("Macro not found: " + name);
+                    setOrbState(JellyOrbView.State.ERROR);
+                    continueAfterTurn(RESTART_BACKOFF_MS);
+                    return true;
+                }
+                String mode = plan.optString("mode", "");
+                if ("replay".equals(mode) && !plan.optString("action", "").isEmpty()) {
+                    JSONObject decision = new JSONObject();
+                    decision.put("action", plan.optString("action", ""));
+                    decision.put("params", plan.optJSONObject("params") == null
+                            ? new JSONObject() : plan.optJSONObject("params"));
+                    handleDirectDecision("macro " + name, decision);
+                    return true;
+                }
+                String goal = plan.optString("goal", "");
+                toast("Macro " + name + ": AI planning");
+                startAgent(goal);
+                return true;
+            }
+            if ("study_note".equals(action)) {
+                StudyNotes.Result result = StudyNotes.appendNote(this,
+                        params.optString("text", ""));
+                toast(result.ok ? "Note saved: " + StudyNotes.DISPLAY_PATH
+                        : "Note failed: " + result.error);
+                setOrbState(result.ok ? JellyOrbView.State.DONE : JellyOrbView.State.ERROR);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+            if ("study_mode_on".equals(action) || "study_mode_off".equals(action)) {
+                boolean on = "study_mode_on".equals(action);
+                Prefs.setStudyMode(this, on);
+                toast(on ? "Study Mode ON - say \"note ...\"" : "Study Mode OFF");
+                setOrbState(JellyOrbView.State.DONE);
+                continueAfterTurn(RESTART_BACKOFF_MS);
+                return true;
+            }
+        } catch (Exception e) {
+            toast("Action failed: " + e.getMessage());
+            continueAfterTurn(RESTART_BACKOFF_MS);
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isCorrectionPhrase(String text) {
+        String n = normalizeVoicePhrase(text);
+        if (n.isEmpty()) {
+            return false;
+        }
+        return n.equals("wo nahi") || n.equals("woh nahi") || n.equals("wo nahi karo")
+                || n.equals("woh nahi karo") || n.equals("ye nahi") || n.equals("yeh nahi")
+                || n.equals("not that") || n.equals("not this") || n.contains("wo nahi")
+                || n.contains("woh nahi") || n.contains("not that") || n.contains("galat")
+                || n.contains("ye nahi") || n.contains("yeh nahi");
+    }
+
+    private static String correctionTargetFrom(String text) {
+        String trimmed = text == null ? "" : text.trim();
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        for (String prefix : new String[]{"wo nahi", "woh nahi", "ye nahi", "yeh nahi",
+                "not that", "not this", "galat"}) {
+            int idx = lower.indexOf(prefix);
+            if (idx >= 0) {
+                String rest = trimmed.substring(idx + prefix.length())
+                        .replaceFirst("^[\\s,:-]+", "")
+                        .replaceFirst("(?i)^(?:karo|kar do|tha|wala|target)\\s*", "")
+                        .trim();
+                if (!rest.isEmpty() && rest.length() <= 60) {
+                    return rest;
+                }
+                break;
+            }
+        }
+        return "";
+    }
+
+    private void maybeEarlyLaunchFromPartial(String partial) {
+        if (partial == null || activeAgentRunner != null || confirmPending
+                || speaking || dictationMode || !isPinnedOrSessionActive()) {
+            return;
+        }
+        String raw = partial.trim();
+        if (raw.isEmpty()) {
+            return;
+        }
+        String lower = normalizeVoicePhrase(raw);
+        String app = "";
+        String[] words = lower.split(" ");
+        if (words.length < 2) {
+            return;
+        }
+        if (words[0].equals("open") || words[0].equals("launch")) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 1; i < words.length && i <= 4; i++) {
+                String w = words[i];
+                if (w.equals("and") || w.equals("then") || w.equals("search")
+                        || w.equals("play") || w.equals("mein") || w.equals("par")
+                        || w.equals("pe") || w.equals("kholo") || w.equals("khol")) {
+                    break;
+                }
+                if (sb.length() > 0) {
+                    sb.append(' ');
+                }
+                sb.append(w);
+            }
+            app = sb.toString().trim();
+        } else if (words.length >= 2 && (words[words.length - 1].equals("kholo")
+                || words[words.length - 1].equals("khol")
+                || (words.length >= 3 && words[words.length - 2].equals("khol")
+                && words[words.length - 1].equals("do")))) {
+            int end = words.length - 1;
+            if (words.length >= 3 && words[end - 1].equals("khol")
+                    && words[end].equals("do")) {
+                end--;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < end && i < 3; i++) {
+                if (sb.length() > 0) {
+                    sb.append(' ');
+                }
+                sb.append(words[i]);
+            }
+            app = sb.toString().trim();
+        }
+        if (app.isEmpty() || app.length() > 32) {
+            return;
+        }
+        if (SafetyGate.riskReason("open_app", app) != null
+                || SafetyGate.isSensitiveLabel(app)) {
+            return;
+        }
+        if (app.equals(earlyLaunchPending)) {
+            return;
+        }
+        earlyLaunchPending = app;
+        earlyLaunchApp = app;
+        final String launchApp = app;
+        new Thread(() -> {
+            try {
+                JSONObject req = new JSONObject();
+                req.put("action", "open_app");
+                req.put("app", launchApp);
+                req.put("dry_run", Prefs.isDryRun(OverlayService.this));
+                req.put("confirm", false);
+                JSONObject resp = AgentClient.post(OverlayService.this, "/command", req);
+                final boolean launched = resp != null && resp.optBoolean("ok", false);
+                mainHandler.post(() -> {
+                    if (OverlayService.this.earlyLaunchApp.equals(launchApp)
+                            && isPinnedOrSessionActive()) {
+                        if (launched) {
+                            toast("Opening " + launchApp + "...");
+                        } else {
+                            earlyLaunchApp = "";
+                        }
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        }, "skypilot-early-launch").start();
+    }
+
     private void sendVoice(final String text) {
         toast("Heard: " + text);
         setOrbState(JellyOrbView.State.THINKING);
@@ -1585,7 +1848,7 @@ public class OverlayService extends Service {
                     handleVoiceResponse(text, finalResp);
                 }
             });
-        }, "freefall-voice").start();
+        }, "skypilot-voice").start();
     }
 
     private boolean handleDictation(String text) {
@@ -1628,7 +1891,15 @@ public class OverlayService extends Service {
             continueAfterTurn(RESTART_BACKOFF_MS);
             return;
         }
-        toast("Typing: " + SafetyGate.shortText(text));
+        String outgoing = text;
+        if (Prefs.isProVoiceTyping(this)) {
+            String polished = ProVoiceTyping.polish(outgoing);
+            if (!polished.isEmpty()) {
+                outgoing = polished;
+            }
+        }
+        final String finalOutgoing = outgoing;
+        toast("Typing: " + SafetyGate.shortText(finalOutgoing));
         setOrbState(JellyOrbView.State.THINKING);
         actionRunning = true;
         new Thread(() -> {
@@ -1636,7 +1907,7 @@ public class OverlayService extends Service {
             try {
                 JSONObject req = new JSONObject();
                 req.put("action", "type_text");
-                req.put("text", text);
+                req.put("text", finalOutgoing);
                 req.put("dry_run", Prefs.isDryRun(OverlayService.this));
                 req.put("confirm", false);
                 resp = AgentClient.post(OverlayService.this, "/command", req);
@@ -1655,9 +1926,9 @@ public class OverlayService extends Service {
                     continueAfterTurn(RESTART_BACKOFF_MS);
                     return;
                 }
-                handleVoiceResponse(text, finalResp);
+                handleVoiceResponse(finalOutgoing, finalResp);
             });
-        }, "freefall-dictation").start();
+        }, "skypilot-dictation").start();
     }
 
     private void handleDirectDecision(String transcript, JSONObject decision) {
@@ -1685,9 +1956,28 @@ public class OverlayService extends Service {
                 } else if ("open_app".equals(action)) {
                     params.put("app", target.isEmpty()
                             ? decision.optString("app", "") : target);
-                } else if ("tap_xy".equals(action)) {
+                } else if ("tap_xy".equals(action) || "long_press".equals(action)) {
                     params.put("x", decision.optInt("x", -1));
                     params.put("y", decision.optInt("y", -1));
+                } else if ("tap_id".equals(action)) {
+                    params.put("id", decision.optInt("id", decision.optInt("number", -1)));
+                } else if ("zoom_region".equals(action)) {
+                    params.put("x1", decision.optInt("x1", -1));
+                    params.put("y1", decision.optInt("y1", -1));
+                    params.put("x2", decision.optInt("x2", -1));
+                    params.put("y2", decision.optInt("y2", -1));
+                } else if ("open_deep_link".equals(action)) {
+                    params.put("uri", decision.optString("uri",
+                            decision.optString("url", target)));
+                } else if ("hand_to_user".equals(action)) {
+                    params.put("reason", decision.optString("reason", target));
+                } else if ("update_plan".equals(action)) {
+                    if (decision.has("steps")) {
+                        params.put("steps", decision.optJSONArray("steps"));
+                    } else if (decision.has("plan")) {
+                        params.put("steps", decision.optJSONArray("plan"));
+                    }
+                    params.put("current_step", decision.optInt("current_step", 0));
                 }
             } catch (Exception ignored) {
             }
@@ -1715,6 +2005,8 @@ public class OverlayService extends Service {
                 }
                 req.put("dry_run", Prefs.isDryRun(OverlayService.this));
                 req.put("confirm", false);
+                req.put("tainted", decision.optBoolean("tainted", false)
+                        || SafetyGate.isSendPostDelete(finalAction, finalParams.optString("text", "")));
                 resp = AgentClient.post(OverlayService.this, "/command", req);
             } catch (Exception e) {
                 resp = null;
@@ -1733,7 +2025,7 @@ public class OverlayService extends Service {
                 }
                 handleVoiceResponse(transcript, finalResp, finalReply);
             });
-        }, "freefall-gemini-command").start();
+        }, "skypilot-gemini-command").start();
     }
 
     private void handleVoiceResponse(String transcript, JSONObject resp) {
@@ -1745,6 +2037,13 @@ public class OverlayService extends Service {
             setOrbState(JellyOrbView.State.ERROR);
             toast("Screen Agent not reachable - enable SkyPilot Screen Agent in Accessibility");
             continueAfterTurn(RESTART_BACKOFF_MS);
+            return;
+        }
+        if (resp.optBoolean("hand_to_user", false) || resp.optBoolean("paused", false)) {
+            setOrbState(JellyOrbView.State.SAFETY_ALERT);
+            String msg = resp.optString("message", "SkyPilot paused: please complete this sensitive step yourself.");
+            toast("SkyPilot paused - aap is step ko khud complete karein");
+            speakReplyAndContinue(msg);
             return;
         }
         if (resp.optBoolean("needs_confirmation", false)) {
@@ -2243,21 +2542,36 @@ public class OverlayService extends Service {
             box.setBackground(bg);
             box.setElevation(dp(14));
 
+            boolean bankingBlocked = ScreenAgentService.isProtectedScreenActive()
+                    || SafetyGate.isSensitiveLabel(text)
+                    || (reason != null && SafetyGate.isSensitiveLabel(reason));
+            boolean autoCountdown = !bankingBlocked
+                    && SafetyGate.isSendPostDelete(action, text);
             TextView title = new TextView(this);
-            title.setText("Confirm this action?");
+            title.setText(autoCountdown ? "SkyPilot will run this in 3s" : "Confirm this action?");
             title.setTextColor(0xFF111827);
             title.setTextSize(18);
             title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             box.addView(title);
 
             TextView msg = new TextView(this);
-            msg.setText("SkyPilot wants to run a risky action:\n\n" + reason
-                    + "\n\nAction: " + action + "\nTarget: " + SafetyGate.shortText(text)
-                    + "\n\nSay \"haan\"/\"yes\" or tap Confirm. Say \"nahi\"/\"cancel\" to abort.");
+            String baseMsg = "SkyPilot wants to run a risky action:\n\n" + reason
+                    + "\n\nAction: " + action + "\nTarget: " + SafetyGate.shortText(text);
+            if (autoCountdown) {
+                baseMsg += "\n\nSend/Post/Delete auto-countdown started. Tap Cancel or say \"nahi\" to stop.";
+            } else if (bankingBlocked) {
+                baseMsg += "\n\nBanking/UPI/password protection: auto-run is blocked. Confirm manually or Cancel.";
+            } else {
+                baseMsg += "\n\nSay \"haan\"/\"yes\" or tap Confirm. Say \"nahi\"/\"cancel\" to abort.";
+            }
+            msg.setText(baseMsg);
             msg.setTextColor(0xFF374151);
             msg.setTextSize(14);
             msg.setPadding(0, dp(8), 0, dp(12));
             box.addView(msg);
+            final TextView titleView = title;
+            final TextView msgView = msg;
+            final String baseMsgFinal = baseMsg;
 
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -2291,6 +2605,34 @@ public class OverlayService extends Service {
                 pendingConfirmAction = onConfirm;
                 pendingCancelAction = onCancel;
                 confirmPending = true;
+                cancelConfirmCountdown();
+                if (autoCountdown) {
+                    final long started = SystemClock.elapsedRealtime();
+                    Runnable tick = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!confirmPending) {
+                                confirmCountdownRunnable = null;
+                                return;
+                            }
+                            long elapsed = SystemClock.elapsedRealtime() - started;
+                            long remaining = 3000L - elapsed;
+                            if (remaining <= 0L) {
+                                confirmCountdownRunnable = null;
+                                resolveConfirm(true);
+                                return;
+                            }
+                            int secs = (int) Math.ceil(remaining / 1000.0);
+                            titleView.setText("SkyPilot will run this in " + secs + "s");
+                            msgView.setText(baseMsgFinal
+                                    + "\n\nAuto-running in " + secs + "s...");
+                            confirmCountdownRunnable = this;
+                            mainHandler.postDelayed(this, 120L);
+                        }
+                    };
+                    confirmCountdownRunnable = tick;
+                    mainHandler.postDelayed(tick, 120L);
+                }
                 // Hands-free SafetyGate: keep listening while the panel is up
                 // so the user can also say "haan"/"yes"/"ok" or "nahi"/"no".
                 if (isPinnedOrSessionActive() && !listening && !speaking) {
@@ -2309,10 +2651,18 @@ public class OverlayService extends Service {
         });
     }
 
+    private void cancelConfirmCountdown() {
+        if (confirmCountdownRunnable != null) {
+            mainHandler.removeCallbacks(confirmCountdownRunnable);
+            confirmCountdownRunnable = null;
+        }
+    }
+
     private void resolveConfirm(boolean confirmed) {
         if (!confirmPending) {
             return;
         }
+        cancelConfirmCountdown();
         confirmPending = false;
         Runnable cb = confirmed ? pendingConfirmAction : pendingCancelAction;
         pendingConfirmAction = null;
@@ -2334,6 +2684,7 @@ public class OverlayService extends Service {
     }
 
     private void removeConfirm() {
+        cancelConfirmCountdown();
         removeConfirmView();
         confirmPending = false;
         pendingConfirmAction = null;
@@ -2348,15 +2699,16 @@ public class OverlayService extends Service {
             try {
                 JSONObject req = new JSONObject();
                 String requestAction = action;
-                if ("tap_number".equals(action) && x >= 0 && y >= 0) {
-                    // Number badges are already resolved to exact coordinates;
-                    // replay the confirmed click as a coordinate tap.
+                if (("tap_number".equals(action) || "tap_id".equals(action))
+                        && x >= 0 && y >= 0) {
+                    // Numbered / Set-of-Mark badges are already resolved to exact
+                    // coordinates; replay the confirmed click as a coordinate tap.
                     requestAction = "tap_xy";
                 }
                 req.put("action", requestAction);
                 req.put("text", text);
-                if (("tap_xy".equals(requestAction) || "tap_number".equals(action))
-                        && x >= 0 && y >= 0) {
+                if (("tap_xy".equals(requestAction) || "tap_number".equals(action)
+                        || "tap_id".equals(action)) && x >= 0 && y >= 0) {
                     req.put("x", x);
                     req.put("y", y);
                 }
@@ -2389,7 +2741,7 @@ public class OverlayService extends Service {
                     continueAfterTurn(RESTART_BACKOFF_MS);
                 }
             });
-        }, "freefall-confirm").start();
+        }, "skypilot-confirm").start();
     }
 
     /**

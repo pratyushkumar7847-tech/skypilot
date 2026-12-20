@@ -18,28 +18,35 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Skydive-style bounded multi-step autonomous agent loop.
  *
- * Runs up to 12 plan/act steps on a background thread: each step asks Gemini
- * (through GeminiClient.planStep, Key 1 -> Key 2 failover) for one next action
- * using the original goal, a compact rolling stepHistory, current screen
- * elements and (on step 1 or when visual context is needed) a resized JPEG
- * screenshot. Actions execute through the local ScreenAgentService; risky
- * steps pause the loop for the on-phone SafetyGate confirmation panel (tap or
- * voice yes/no). The loop aborts immediately on stop/abort and finishes with a
- * spoken reply on done/reply or when the step budget is exhausted.
+ * SkyPilot v1.0.0: runs up to 30 plan/act steps with a self-checklist
+ * (update_plan), 1-line screen digests, Set-of-Mark tap_id, zoom_region,
+ * open_deep_link, hand_to_user pause, tainted confirmation, and mid-task
+ * "wo nahi" correction (rejectedTargets blacklist + back() recovery).
+ * Each step asks Gemini (through GeminiClient.planStep, Key 1 -> Key 2
+ * failover) for one next action using the original goal, a rolling 30-step
+ * stepHistory, current screen elements and (on step 1 or when visual context
+ * is needed) an annotated JPEG screenshot. Actions execute through the local
+ * ScreenAgentService; risky steps pause for SafetyGate confirmation. The loop
+ * aborts immediately on stop/abort and finishes with a spoken reply on
+ * done/reply or when the step budget is exhausted.
  */
 public final class AgentRunner {
-    public static final int MAX_STEPS = 12;
-    private static final int MAX_HISTORY_STEPS = 8;
+    public static final int MAX_STEPS = 30;
+    private static final int MAX_HISTORY_STEPS = 30;
+    private static final int MAX_REJECTED_TARGETS = 12;
+    private static final int MAX_PLAN_STEPS = 30;
     private static final long MIN_SETTLE_MS = 300L;
     private static final long MAX_SETTLE_MS = 1200L;
     private static final long QUIET_WINDOW_MS = 180L;
+    private static final long TAP_VERIFY_MS = 400L;
 
     private static final Set<String> EXECUTABLE = new HashSet<>(Arrays.asList(
-            "tap_text", "tap_xy", "tap_number", "long_press", "swipe", "open_app", "scroll_down",
-            "scroll_up", "scroll_until_found", "back", "home", "recents", "notifications",
-            "show_numbers", "hide_numbers", "type_text", "press_enter", "submit_search",
-            "wait", "read_screen", "screenshot", "volume_up", "volume_down", "mute",
-            "flashlight_on", "flashlight_off"));
+            "tap_text", "tap_xy", "tap_id", "tap_number", "long_press", "swipe", "open_app",
+            "scroll_down", "scroll_up", "scroll_until_found", "back", "home", "recents",
+            "notifications", "show_numbers", "hide_numbers", "type_text", "press_enter",
+            "submit_search", "wait", "read_screen", "screenshot", "volume_up", "volume_down",
+            "mute", "flashlight_on", "flashlight_off", "update_plan", "zoom_region",
+            "open_deep_link", "hand_to_user"));
 
     public interface ConfirmationCallback {
         void onResult(boolean confirmed);
@@ -63,12 +70,23 @@ public final class AgentRunner {
         final boolean cancelled;
         final String summary;
         final String contextHint;
+        final String handoffMessage;
 
         ExecResult(boolean ok, boolean cancelled, String summary, String contextHint) {
+            this(ok, cancelled, summary, contextHint, "");
+        }
+
+        ExecResult(boolean ok, boolean cancelled, String summary, String contextHint,
+                   String handoffMessage) {
             this.ok = ok;
             this.cancelled = cancelled;
             this.summary = summary;
             this.contextHint = contextHint;
+            this.handoffMessage = handoffMessage == null ? "" : handoffMessage;
+        }
+
+        boolean isHandoff() {
+            return !handoffMessage.isEmpty();
         }
     }
 
@@ -77,6 +95,12 @@ public final class AgentRunner {
     private final Listener listener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean aborted = new AtomicBoolean(false);
+    private final JSONArray planSteps = new JSONArray();
+    private final JSONArray rejectedTargets = new JSONArray();
+    private final Object stateLock = new Object();
+    private volatile boolean correctionPending = false;
+    private volatile String correctionTarget = "";
+    private volatile String pendingZoomImage = "";
     private Thread worker;
 
     public AgentRunner(Context context, String goal, Listener listener) {
@@ -112,6 +136,40 @@ public final class AgentRunner {
         return aborted.get();
     }
 
+    /**
+     * Mid-task correction ("wo nahi", "not that", "ye nahi"): blacklists the
+     * rejected target and asks the loop to recover with back() on its next
+     * iteration. Safe to call from the main thread while the agent is running.
+     */
+    public void correct(String rejectedTarget) {
+        String target = rejectedTarget == null ? "" : rejectedTarget.trim();
+        synchronized (stateLock) {
+            try {
+                if (!target.isEmpty()) {
+                    for (int i = 0; i < rejectedTargets.length(); i++) {
+                        if (rejectedTargets.optString(i, "").equalsIgnoreCase(target)) {
+                            target = "";
+                            break;
+                        }
+                    }
+                    if (!target.isEmpty()) {
+                        rejectedTargets.put(target);
+                        while (rejectedTargets.length() > MAX_REJECTED_TARGETS) {
+                            rejectedTargets.remove(0);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        correctionTarget = target;
+        correctionPending = true;
+    }
+
+    public void rejectTarget(String target) {
+        correct(target);
+    }
+
     private void runLoop() {
         JSONArray stepHistory = new JSONArray();
         String lastReply = "";
@@ -120,6 +178,28 @@ public final class AgentRunner {
             if (aborted.get()) {
                 notifyAborted();
                 return;
+            }
+            if (correctionPending) {
+                String rejected = correctionTarget;
+                correctionPending = false;
+                correctionTarget = "";
+                try {
+                    JSONObject backDecision = new JSONObject();
+                    backDecision.put("action", "back");
+                    long corrBaseline = ScreenAgentService.getLastEventTimestamp();
+                    ExecResult recovery = executeAction("back", backDecision, step);
+                    appendHistory(stepHistory, "Correction: user rejected '"
+                            + (rejected.isEmpty() ? "last target" : rejected)
+                            + "' -> back() recovery: " + recovery.summary
+                            + " | rejectedTargets=" + rejectedTargets.toString());
+                    settleAfterAction(corrBaseline);
+                } catch (Exception e) {
+                    try {
+                        appendHistory(stepHistory, "Correction recovery error: "
+                                + friendlyError(e));
+                    } catch (Exception ignored) {
+                    }
+                }
             }
             final int currentStep = step;
             post(() -> {
@@ -133,7 +213,9 @@ public final class AgentRunner {
                     || GeminiClient.needsVisualContext(visualContext);
             JSONObject decision;
             try {
-                decision = GeminiClient.planStep(context, goal, stepHistory, step - 1, needVisual);
+                decision = GeminiClient.planStep(context, goal, stepHistory, step - 1,
+                        needVisual || !pendingZoomImage.isEmpty(), pendingZoomImage);
+                pendingZoomImage = "";
             } catch (Exception e) {
                 if (aborted.get()) {
                     notifyAborted();
@@ -151,6 +233,7 @@ public final class AgentRunner {
                 return;
             }
 
+            capturePlan(decision);
             String action = decision.optString("action", "").trim();
             String reply = decision.optString("reply", "").trim();
             String target = decision.optString("target", "").trim();
@@ -228,6 +311,10 @@ public final class AgentRunner {
                     notifyFinished("Theek hai, cancel kar diya.");
                     return;
                 }
+                if (result.isHandoff()) {
+                    notifyFinished(result.handoffMessage);
+                    return;
+                }
                 executedAny = true;
                 String description = describeAction(stepAction, actionDecision);
                 if (result.ok && !result.summary.startsWith("dry-run")) {
@@ -238,7 +325,15 @@ public final class AgentRunner {
                             + description + " -> " + result.summary);
                 } catch (Exception ignored) {
                 }
-                visualContext = stepAction + " " + result.contextHint;
+                visualContext = stepAction + " " + result.contextHint
+                        + (result.summary.contains("TAP_HAD_NO_EFFECT")
+                        ? " TAP_HAD_NO_EFFECT" : "");
+                try {
+                    appendHistory(stepHistory, "Screen: "
+                            + ScreenAgentService.screenDigest()
+                            + (planSteps.length() > 0 ? " | plan=" + planLabel() : ""));
+                } catch (Exception ignored) {
+                }
 
                 // Event-driven settle: wait at least 300ms, advance early once
                 // AccessibilityEvents go quiet, and never wait more than 1200ms.
@@ -252,7 +347,7 @@ public final class AgentRunner {
                             && beforeSignature.equals(afterSignature)) {
                         try {
                             appendHistory(stepHistory,
-                                    "last tap had no effect, try alternate element or scroll");
+                                    "[TAP_HAD_NO_EFFECT] last tap had no effect, try alternate element or scroll");
                         } catch (Exception ignored) {
                         }
                     }
@@ -276,7 +371,8 @@ public final class AgentRunner {
 
     private static boolean isTapLike(String action) {
         return "tap_text".equals(action) || "tap_xy".equals(action)
-                || "tap_number".equals(action) || "long_press".equals(action);
+                || "tap_id".equals(action) || "tap_number".equals(action)
+                || "long_press".equals(action);
     }
 
     private boolean settleAfterAction(long baselineEventTs) {
@@ -318,6 +414,12 @@ public final class AgentRunner {
         req.put("max_steps", MAX_STEPS);
         req.put("dry_run", Prefs.isDryRun(context));
         req.put("confirm", false);
+        req.put("tainted", isTaintedAction(action, decision));
+        synchronized (stateLock) {
+            if (rejectedTargets.length() > 0) {
+                req.put("rejected_targets", new JSONArray(rejectedTargets.toString()));
+            }
+        }
         JSONObject resp = AgentClient.post(context, "/command", req);
         if (resp == null) {
             throw new IllegalStateException("Screen Agent not reachable");
@@ -360,12 +462,29 @@ public final class AgentRunner {
                 throw new IllegalStateException("Screen Agent not reachable");
             }
         }
+        if (resp.optBoolean("hand_to_user", false)) {
+            String handoff = resp.optString("message", "SkyPilot paused: please complete this step yourself.");
+            String reason = resp.optString("reason", "").trim();
+            if (!reason.isEmpty()) {
+                handoff = handoff + " (" + reason + ")";
+            }
+            return new ExecResult(false, false, "handed off to user", "", handoff);
+        }
+        if ("zoom_region".equals(action)) {
+            String zoomImage = resp.optString("image_base64", "");
+            if (!zoomImage.isEmpty()) {
+                pendingZoomImage = zoomImage;
+            }
+        }
         boolean ok = resp.optBoolean("ok", false);
         String summary;
         if (resp.optBoolean("dry_run", false)) {
             summary = "dry-run would " + resp.optString("would_run", action);
         } else if (ok) {
             summary = "ok" + detailSuffix(resp);
+            if (resp.optBoolean("tap_had_no_effect", false)) {
+                summary = summary + " [TAP_HAD_NO_EFFECT]";
+            }
         } else {
             summary = "failed: " + resp.optString("error", "unknown error");
         }
@@ -405,6 +524,16 @@ public final class AgentRunner {
             if (text.isEmpty()) {
                 text = target;
             }
+            if ("type_text".equals(action) && !text.isEmpty()) {
+                String lower = text.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("search") || lower.contains("dhundo")
+                        || lower.contains("dhoondo") || lower.contains("khojo")
+                        || lower.contains("dikhao") || lower.contains("kholo")
+                        || lower.contains("jaakar") || lower.contains("youtube")
+                        || lower.contains("google") || lower.contains("find")) {
+                    text = SearchQueryExtractor.cleanForType(text);
+                }
+            }
             if (!text.isEmpty()) {
                 req.put("text", text);
             }
@@ -435,6 +564,76 @@ public final class AgentRunner {
             int number = params != null && params.has("number")
                     ? params.optInt("number", -1) : decision.optInt("number", -1);
             req.put("number", number);
+        } else if ("tap_id".equals(action)) {
+            int id = params != null && params.has("id")
+                    ? params.optInt("id", -1) : decision.optInt("id", -1);
+            if (id <= 0 && params != null && params.has("target_id")) {
+                id = params.optInt("target_id", -1);
+            }
+            if (id <= 0 && decision.has("number")) {
+                id = decision.optInt("number", -1);
+            }
+            if (id <= 0) {
+                String rawId = target.replaceAll("[^0-9]", "");
+                try {
+                    id = Integer.parseInt(rawId);
+                } catch (Exception ignored) {
+                    id = -1;
+                }
+            }
+            req.put("id", id);
+        } else if ("zoom_region".equals(action)) {
+            for (String k : new String[]{"x1", "y1", "x2", "y2"}) {
+                int v = params != null && params.has(k)
+                        ? params.optInt(k, -1) : decision.optInt(k, -1);
+                req.put(k, v);
+            }
+        } else if ("update_plan".equals(action)) {
+            JSONArray steps = null;
+            if (params != null) {
+                steps = params.optJSONArray("steps");
+                if (steps == null) {
+                    steps = params.optJSONArray("plan");
+                }
+            }
+            if (steps == null) {
+                steps = decision.optJSONArray("steps");
+            }
+            if (steps == null) {
+                steps = decision.optJSONArray("plan");
+            }
+            if (steps == null) {
+                steps = decision.optJSONArray("checklist");
+            }
+            if (steps != null) {
+                req.put("steps", steps);
+            } else {
+                String rawPlan = params != null ? params.optString("text", "")
+                        : decision.optString("text", "");
+                if (!rawPlan.trim().isEmpty()) {
+                    req.put("text", rawPlan);
+                }
+            }
+            req.put("current_step", params != null && params.has("current_step")
+                    ? params.optInt("current_step", 0)
+                    : decision.optInt("current_step", 0));
+        } else if ("open_deep_link".equals(action)) {
+            String uri = params != null ? params.optString("uri",
+                    params.optString("url", "")).trim() : "";
+            if (uri.isEmpty()) {
+                uri = decision.optString("uri", decision.optString("url", target)).trim();
+            }
+            if (!uri.isEmpty()) {
+                req.put("uri", uri);
+            }
+        } else if ("hand_to_user".equals(action)) {
+            String reason = params != null ? params.optString("reason", "").trim() : "";
+            if (reason.isEmpty()) {
+                reason = decision.optString("reason", target).trim();
+            }
+            if (!reason.isEmpty()) {
+                req.put("reason", reason);
+            }
         } else if ("swipe".equals(action)) {
             int x1 = params != null && params.has("x1")
                     ? params.optInt("x1", -1) : decision.optInt("x1", -1);
@@ -471,6 +670,47 @@ public final class AgentRunner {
 
     private static String describeAction(String action, JSONObject decision) {
         String target = targetOf(decision);
+        if ("tap_id".equals(action)) {
+            JSONObject params = decision.optJSONObject("params");
+            int id = params != null ? params.optInt("id", params.optInt("target_id", -1))
+                    : decision.optInt("id", -1);
+            if (id <= 0) {
+                String raw = target.replaceAll("[^0-9]", "");
+                try {
+                    id = Integer.parseInt(raw);
+                } catch (Exception ignored) {
+                    id = -1;
+                }
+            }
+            return "tap_id [" + id + "]";
+        }
+        if ("zoom_region".equals(action)) {
+            JSONObject params = decision.optJSONObject("params");
+            int x1 = params != null ? params.optInt("x1", decision.optInt("x1", 0))
+                    : decision.optInt("x1", 0);
+            int y1 = params != null ? params.optInt("y1", decision.optInt("y1", 0))
+                    : decision.optInt("y1", 0);
+            int x2 = params != null ? params.optInt("x2", decision.optInt("x2", 0))
+                    : decision.optInt("x2", 0);
+            int y2 = params != null ? params.optInt("y2", decision.optInt("y2", 0))
+                    : decision.optInt("y2", 0);
+            return "zoom_region (" + x1 + "," + y1 + ")-(" + x2 + "," + y2 + ")";
+        }
+        if ("open_deep_link".equals(action)) {
+            JSONObject params = decision.optJSONObject("params");
+            String uri = params != null ? params.optString("uri",
+                    params.optString("url", "")).trim() : "";
+            if (uri.isEmpty()) {
+                uri = decision.optString("uri", decision.optString("url", target)).trim();
+            }
+            return "open_deep_link " + SafetyGate.shortText(uri);
+        }
+        if ("update_plan".equals(action)) {
+            return "update_plan";
+        }
+        if ("hand_to_user".equals(action)) {
+            return "hand_to_user";
+        }
         if ("wait".equals(action)) {
             JSONObject params = decision.optJSONObject("params");
             int ms = params != null
@@ -524,6 +764,76 @@ public final class AgentRunner {
             return text;
         }
         return params.optString("app", "").trim();
+    }
+
+    private boolean isTaintedAction(String action, JSONObject decision) {
+        if (decision == null) {
+            return false;
+        }
+        if (decision.optBoolean("tainted", false)) {
+            return true;
+        }
+        JSONObject params = decision.optJSONObject("params");
+        String text = params == null ? decision.optString("text", decision.optString("target", ""))
+                : params.optString("text", params.optString("target", decision.optString("target", "")));
+        return SafetyGate.isSendPostDelete(action, text);
+    }
+
+    private void capturePlan(JSONObject decision) {
+        if (decision == null) {
+            return;
+        }
+        JSONArray candidate = decision.optJSONArray("plan");
+        if (candidate == null) {
+            candidate = decision.optJSONArray("checklist");
+        }
+        JSONObject params = decision.optJSONObject("params");
+        if (candidate == null && params != null) {
+            candidate = params.optJSONArray("steps");
+            if (candidate == null) {
+                candidate = params.optJSONArray("plan");
+            }
+        }
+        if (candidate == null && decision.has("steps")) {
+            candidate = decision.optJSONArray("steps");
+        }
+        if (candidate == null) {
+            return;
+        }
+        synchronized (stateLock) {
+            try {
+                JSONArray fresh = new JSONArray();
+                int count = Math.min(candidate.length(), MAX_PLAN_STEPS);
+                for (int i = 0; i < count && i < MAX_PLAN_STEPS; i++) {
+                    String item = candidate.optString(i, "").trim();
+                    if (!item.isEmpty()) {
+                        fresh.put(item.length() > 160 ? item.substring(0, 160) : item);
+                    }
+                }
+                if (fresh.length() > 0) {
+                    while (planSteps.length() > 0) {
+                        planSteps.remove(0);
+                    }
+                    for (int i = 0; i < fresh.length(); i++) {
+                        planSteps.put(fresh.optString(i, ""));
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private String planLabel() {
+        synchronized (stateLock) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < planSteps.length(); i++) {
+                if (i > 0) {
+                    sb.append(" > ");
+                }
+                sb.append(planSteps.optString(i, ""));
+            }
+            return sb.toString();
+        }
     }
 
     private boolean sleepInterruptibly(long ms) {

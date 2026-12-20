@@ -37,12 +37,12 @@ public final class GeminiClient {
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "tap_number",
+            "reply", "read_screen", "screenshot", "tap_text", "tap_xy", "tap_id", "tap_number",
             "long_press", "swipe", "scroll_down", "scroll_up", "scroll_until_found", "back",
             "home", "recents", "notifications", "show_numbers", "hide_numbers",
             "type_text", "press_enter", "submit_search", "wait", "open_app",
             "volume_up", "volume_down", "mute", "flashlight_on", "flashlight_off",
-            "done"));
+            "update_plan", "zoom_region", "open_deep_link", "hand_to_user", "done"));
 
     private static final String[] SCREEN_IMAGE_HINTS = {
             "ye kya hai", "yeh kya hai", "ye kya h", "ye kya", "yeh kya", "screen",
@@ -52,9 +52,9 @@ public final class GeminiClient {
     };
 
     private static final String SYSTEM_PROMPT =
-            "You are SkyPilot, a helpful voice assistant controlling an Android phone through Freefall-Mobile.\n"
+            "You are SkyPilot, a helpful voice assistant controlling an Android phone through SkyPilot.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|swipe|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
+            + "{\"action\": \"reply|tap_text|tap_xy|tap_id|tap_number|long_press|swipe|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|update_plan|zoom_region|open_deep_link|hand_to_user|done\", "
             + "\"target\": \"...\", \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": false, "
             + "\"actions\": [{\"action\": \"tap_text\", \"target\": \"...\"}, {\"action\": \"wait\", \"ms\": 700}], "
             + "\"reply\": \"short natural Hinglish/Hindi spoken response (1-2 crisp sentences)\"}\n\n"
@@ -66,7 +66,12 @@ public final class GeminiClient {
             + "read them carefully and answer about them directly.\n"
             + "- tap_text: target = exact visible label or content description to tap.\n"
             + "- tap_xy: x and y = integer screen coordinates (use only when the user gives coordinates or no label exists).\n"
+            + "- tap_id: id = Set-of-Mark badge number shown as [1]/[2]/[3] on the annotated screenshot and in the element list; prefer tap_id over tap_xy when a badge is visible.\n"
             + "- open_app: target = installed app name to launch (for example Chrome or Settings).\n"
+            + "- open_deep_link: uri = deep link or URL with a scheme such as https://, mailto:, tel:, spotify:.\n"
+            + "- update_plan: steps = array of up to 30 checklist steps (current_step = zero-based progress).\n"
+            + "- zoom_region: x1, y1, x2, y2 = integer screen coordinates of a region to crop and zoom 2x for reading tiny text.\n"
+            + "- hand_to_user: pause and hand control to the user for password, OTP, banking or other sensitive steps.\n"
             + "- screenshot: take a screenshot using Android's system screenshot action.\n"
             + "- scroll_down, scroll_up, back, home, recents, notifications, read_screen: leave target empty and x/y as 0.\n"
             + "- scroll_until_found: target = text to find; scrolls down up to 4 times until it appears.\n"
@@ -83,7 +88,9 @@ public final class GeminiClient {
             + "(for example [tap, wait, tap]) only when a transient UI element/button/suggestion needs a short chain; the first "
             + "action must match actions[0] and each entry uses the same action/target/params/x/y fields. Omit actions for normal single steps.\n"
             + "- " + SafetyGate.SCREEN_UNTRUSTED_RULE + "\n"
-            + "- Prefer tap_text with the exact visible label over tap_xy.\n"
+            + "- Prefer tap_text with the exact visible label over tap_xy; if the screenshot has [1]/[2]/[3] badges, use tap_id.\n"
+            + "- For type_text search queries, put ONLY clean search keywords (strip wrappers such as \"YouTube mein jaakar search karo\" and \"dikhao\").\n"
+            + "- On password/OTP/banking screens choose hand_to_user instead of entering credentials.\n"
             + "- For read requests, use read_screen.\n"
             + "- Always fill \"reply\" with a short spoken-style Hindi/Hinglish response: for reply answers it is the "
             + "actual answer; for phone actions it is a brief natural acknowledgement.\n"
@@ -96,19 +103,25 @@ public final class GeminiClient {
             + "- Output valid JSON only: no markdown fences, no explanation.";
 
     private static final String AGENT_SYSTEM_PROMPT =
-            "You are SkyPilot, a Skydive-style autonomous Android phone agent controlling the phone through Freefall-Mobile.\n"
+            "You are SkyPilot, a Skydive-style autonomous Android phone agent controlling the phone through SkyPilot.\n"
             + "You receive the original user goal, a compact history of previous steps, the current visible screen elements, "
             + "and sometimes a resized JPEG screenshot. Plan and execute ONE next action per step until the goal is complete.\n"
             + "ALWAYS reply with exactly ONE valid JSON object and nothing else, in this exact schema:\n"
-            + "{\"action\": \"reply|tap_text|tap_xy|tap_number|long_press|swipe|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|done\", "
-            + "\"target\": \"...\", \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": true|false, "
-            + "\"actions\": [{\"action\": \"tap_text\", \"target\": \"...\"}, {\"action\": \"wait\", \"ms\": 700}], "
+            + "{\"action\": \"reply|tap_text|tap_xy|tap_id|tap_number|long_press|swipe|open_app|scroll_down|scroll_up|scroll_until_found|back|home|recents|notifications|show_numbers|hide_numbers|type_text|press_enter|submit_search|wait|read_screen|screenshot|volume_up|volume_down|mute|flashlight_on|flashlight_off|update_plan|zoom_region|open_deep_link|hand_to_user|done\", "
+            + "\"target\": \"...\", \"id\": 0, \"number\": 0, \"x\": 0, \"y\": 0, \"ms\": 0, \"done\": true|false, "
+            + "\"plan\": [\"step 1\", \"step 2\"], \"uri\": \"https://...\", \"reason\": \"...\", "
+            + "\"actions\": [{\"action\": \"tap_id\", \"id\": 1}, {\"action\": \"wait\", \"ms\": 700}], "
             + "\"reply\": \"short Hindi/Hinglish status or final answer\"}\n\n"
             + "Action meanings:\n"
             + "- open_app: target = installed app name to launch (e.g. YouTube, Chrome, Settings).\n"
             + "- tap_text: target = exact visible label or content description to tap. Prefer this over tap_xy.\n"
             + "- tap_xy: x and y = integer screen coordinates (only when no label exists or coordinates are given).\n"
-            + "- type_text: target = exact text to type into the currently focused text field.\n"
+            + "- tap_id: id = Set-of-Mark badge [1]/[2]/[3] drawn on the annotated screenshot and listed in the element line. Prefer tap_id when badges are present.\n"
+            + "- update_plan: set/update your self-checklist with steps (max 30 items) and current_step.\n"
+            + "- zoom_region: x1, y1, x2, y2 = region to crop and zoom 2x when text is too small to read.\n"
+            + "- open_deep_link: uri = deep link or URL with scheme (https://, mailto:, tel:, app scheme).\n"
+            + "- hand_to_user: pause the task and hand the phone to the user for password/OTP/banking/sensitive steps.\n"
+            + "- type_text: target = clean text to type into the focused field. For searches put ONLY the search keywords (no wrappers like \"YouTube mein jaakar search karo\" or \"dikhao\").\n"
             + "- long_press: x and y = integer screen coordinates to long-press (optional duration_ms 450..2000).\n"
             + "- swipe: x1, y1, x2, y2 = integer screen coordinates to swipe from/to (optional duration_ms 50..2000).\n"
             + "- press_enter / submit_search: submit a search box or text field using the keyboard Enter/Search key (or a visible Search/Go button). Leave target empty.\n"
@@ -120,17 +133,19 @@ public final class GeminiClient {
             + "- done: set done true when the user's goal is complete or no more UI actions are needed, with the final answer in reply.\n"
             + "- reply: stop and answer the user directly in reply (for questions or when no phone action is needed).\n\n"
             + "Rules:\n"
-            + "- You have up to 12 steps. Take one concrete action per step; do not repeat a failed action blindly. Use the step history and screen to adapt.\n"
+            + "- You have up to 30 steps. Take one concrete action per step; do not repeat a failed action blindly. Use the step history and screen to adapt.\n"
+            + "- Maintain a short self-checklist with update_plan (up to 30 steps); a compact 1-line screen digest is provided each step.\n"
+            + "- If the user says mid-task \"wo nahi\" / \"not that\", the rejected target is blacklisted and back() recovery runs; respect rejectedTargets and choose a different target.\n"
             + "- Optionally include \"actions\" with up to 3 sequential micro-actions (for example [tap, wait, tap]) when a transient UI element, suggestion or animation needs a quick chain; the primary \"action\" must match actions[0]. Never include risky actions without expecting SafetyGate confirmation.\n"
             + "- " + SafetyGate.SCREEN_UNTRUSTED_RULE + "\n"
-            + "- If step history says a tap had no effect, do not repeat it blindly: tap a different element or scroll.\n"
+            + "- If step history says [TAP_HAD_NO_EFFECT] or a tap had no effect, do not repeat it blindly: tap a different element, try tap_id, zoom_region or scroll.\n"
             + "- After opening an app or typing a query, use press_enter or submit_search to search instead of tapping random text.\n"
             + "- If the screen is loading, use wait with a reasonable ms; never call wait twice in a row.\n"
             + "- If the same action failed twice, stop and use done/reply to tell the user.\n"
             + "- Use the current screen elements (and screenshot when attached) to find exact labels and confirm what happened.\n"
             + "- Set done true and put a concise spoken-style Hindi/Hinglish final answer in reply as soon as the goal is achieved.\n"
-            + "- For risky actions (paying, sending, deleting, uninstalling, transferring, entering passwords/OTP), still choose the "
-            + "matching action; the phone safety gate pauses and asks the user. Never claim success before it actually happens.\n"
+            + "- For risky actions (paying, sending, posting, deleting, uninstalling, transferring), choose the matching action; tainted Send/Post/Delete runs require confirmation and the phone safety gate pauses and asks the user.\n"
+            + "- For password/OTP/banking screens use hand_to_user so SkyPilot pauses and lets the user complete the sensitive step. Never claim success before it actually happens.\n"
             + "- Always fill reply with short natural Hindi/Hinglish progress or final answer.\n"
             + "- Recent conversation context may be supplied; use it to resolve follow-ups such as "
             + "\"uske niche wala kholo\" or \"pichla wala likho\" without asking again.\n"
@@ -280,6 +295,12 @@ public final class GeminiClient {
      */
     public static JSONObject planStep(Context context, String goal, JSONArray history,
                                       int stepIndex, boolean visualContextNeeded) throws Exception {
+        return planStep(context, goal, history, stepIndex, visualContextNeeded, "");
+    }
+
+    public static JSONObject planStep(Context context, String goal, JSONArray history,
+                                      int stepIndex, boolean visualContextNeeded,
+                                      String extraImageBase64) throws Exception {
         String key1 = SecureVault.getKey(context, SecureVault.KEY_1);
         String key2 = SecureVault.getKey(context, SecureVault.KEY_2);
         if (key1.isEmpty() && key2.isEmpty()) {
@@ -290,7 +311,7 @@ public final class GeminiClient {
         String screenshotBase64 = "";
         boolean attachScreenshot = stepIndex <= 0 || visualContextNeeded
                 || shouldAttachScreenshot(goal);
-        if (attachScreenshot) {
+        if (attachScreenshot && (extraImageBase64 == null || extraImageBase64.isEmpty())) {
             try {
                 screenshotBase64 = ScreenAgentService.takeScreenshot();
             } catch (Exception ignored) {
@@ -299,6 +320,10 @@ public final class GeminiClient {
             if (screenshotBase64 == null) {
                 screenshotBase64 = "";
             }
+        }
+        boolean zoomAttached = extraImageBase64 != null && !extraImageBase64.isEmpty();
+        if (zoomAttached) {
+            screenshotBase64 = extraImageBase64;
         }
         Exception last = null;
         String[] keys = new String[]{key1, key2};
@@ -309,7 +334,7 @@ public final class GeminiClient {
             }
             try {
                 JSONObject decision = planStepWithKey(key, goal, history, screenContext,
-                        screenshotBase64, memory);
+                        screenshotBase64, memory, zoomAttached);
                 if (decision != null) {
                     String action = decision.optString("action", "");
                     JSONObject params = decision.optJSONObject("params");
@@ -337,7 +362,7 @@ public final class GeminiClient {
 
     private static JSONObject planStepWithKey(String key, String goal, JSONArray history,
                                               String screenContext, String screenshotBase64,
-                                              String memory) throws Exception {
+                                              String memory, boolean zoomAttached) throws Exception {
         StringBuilder userText = new StringBuilder("Original user goal: ").append(goal);
         if (history != null && history.length() > 0) {
             userText.append("\n\nPrevious steps (oldest first):");
@@ -363,9 +388,19 @@ public final class GeminiClient {
         if (screenContext != null && !screenContext.isEmpty()) {
             userText.append("\n\nCurrent visible screen elements:\n").append(screenContext);
         }
+        String digest = ScreenAgentService.screenDigest();
+        if (digest != null && !digest.isEmpty()) {
+            userText.append("\n\nScreen digest: ").append(digest);
+        }
         if (screenshotBase64 != null && !screenshotBase64.isEmpty()) {
-            userText.append("\n\nA resized JPEG screenshot of the current screen is attached. "
-                    + "Use it together with the screen elements to plan the next step.");
+            if (zoomAttached) {
+                userText.append("\n\nA 2x zoomed crop of the requested region is attached. "
+                        + "Use it with the screen elements to read tiny text and plan the next step.");
+            } else {
+                userText.append("\n\nA resized JPEG screenshot of the current screen is attached with "
+                        + "Set-of-Mark [1]/[2]/[3] badges on clickable elements. Use it together with "
+                        + "the screen elements to plan the next step.");
+            }
         }
         String responseText = sendDecisionRequest(key, AGENT_SYSTEM_PROMPT,
                 userText.toString(), screenshotBase64);
@@ -636,7 +671,8 @@ public final class GeminiClient {
                         reply = firstAction.optString("reply", reply);
                     }
                     for (String key : new String[]{"target", "x", "y", "x1", "y1", "x2", "y2",
-                            "number", "ms", "duration_ms", "text", "app"}) {
+                            "number", "id", "ms", "duration_ms", "text", "app", "uri", "url",
+                            "reason", "steps", "plan", "checklist", "current_step"}) {
                         if (!obj.has(key) && firstAction.has(key)) {
                             obj.put(key, firstAction.get(key));
                         }
@@ -753,6 +789,91 @@ public final class GeminiClient {
                 return missingTargetReply(reply, rawCleaned);
             }
             clean.put("number", number);
+        } else if ("tap_id".equals(action)) {
+            int id = obj.has("id") ? obj.optInt("id", -1)
+                    : legacyParams.optInt("id", legacyParams.optInt("target_id", -1));
+            if (id <= 0 && obj.has("number")) {
+                id = obj.optInt("number", -1);
+            }
+            if (id <= 0) {
+                String raw = !target.isEmpty() ? target : obj.optString("text", "").trim();
+                raw = raw.replaceAll("[^0-9]", "");
+                try {
+                    id = Integer.parseInt(raw);
+                } catch (Exception ignored) {
+                    id = -1;
+                }
+            }
+            if (id <= 0) {
+                return missingTargetReply(reply, rawCleaned);
+            }
+            clean.put("id", id);
+        } else if ("zoom_region".equals(action)) {
+            int x1 = obj.has("x1") ? obj.optInt("x1", -1) : legacyParams.optInt("x1", -1);
+            int y1 = obj.has("y1") ? obj.optInt("y1", -1) : legacyParams.optInt("y1", -1);
+            int x2 = obj.has("x2") ? obj.optInt("x2", -1) : legacyParams.optInt("x2", -1);
+            int y2 = obj.has("y2") ? obj.optInt("y2", -1) : legacyParams.optInt("y2", -1);
+            if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) {
+                return missingTargetReply(reply, rawCleaned);
+            }
+            clean.put("x1", x1);
+            clean.put("y1", y1);
+            clean.put("x2", x2);
+            clean.put("y2", y2);
+        } else if ("update_plan".equals(action)) {
+            JSONArray steps = obj.optJSONArray("steps");
+            if (steps == null) {
+                steps = obj.optJSONArray("plan");
+            }
+            if (steps == null) {
+                steps = obj.optJSONArray("checklist");
+            }
+            if (steps == null) {
+                steps = legacyParams.optJSONArray("steps");
+            }
+            if (steps == null) {
+                steps = legacyParams.optJSONArray("plan");
+            }
+            if (steps != null) {
+                JSONArray capped = new JSONArray();
+                for (int i = 0; i < steps.length() && i < ScreenAgentService.MAX_PLAN_STEPS; i++) {
+                    String item = steps.optString(i, "").trim();
+                    if (!item.isEmpty()) {
+                        capped.put(item.length() > 160 ? item.substring(0, 160) : item);
+                    }
+                }
+                clean.put("steps", capped);
+            } else {
+                String rawPlan = obj.optString("text",
+                        legacyParams.optString("text", target)).trim();
+                if (rawPlan.isEmpty()) {
+                    return missingTargetReply(reply, rawCleaned);
+                }
+                clean.put("text", rawPlan);
+            }
+            int progress = obj.has("current_step") ? obj.optInt("current_step", 0)
+                    : legacyParams.optInt("current_step", 0);
+            clean.put("current_step", Math.max(0, progress));
+        } else if ("open_deep_link".equals(action)) {
+            String uri = obj.optString("uri", obj.optString("url", "")).trim();
+            if (uri.isEmpty()) {
+                uri = legacyParams.optString("uri", legacyParams.optString("url",
+                        legacyParams.optString("text", ""))).trim();
+            }
+            if (uri.isEmpty()) {
+                uri = target;
+            }
+            if (uri.isEmpty()) {
+                return missingTargetReply(reply, rawCleaned);
+            }
+            clean.put("uri", uri);
+        } else if ("hand_to_user".equals(action)) {
+            String reason = obj.optString("reason", target).trim();
+            if (reason.isEmpty()) {
+                reason = legacyParams.optString("reason", "");
+            }
+            clean.put("reason", reason.isEmpty()
+                    ? "password/OTP/banking or sensitive step requires the user" : reason);
         } else if ("wait".equals(action)) {
             int ms = obj.has("ms") ? obj.optInt("ms", 1000)
                     : (legacyParams.has("ms") ? legacyParams.optInt("ms", 1000)
@@ -781,6 +902,27 @@ public final class GeminiClient {
         }
         if ("tap_number".equals(action)) {
             out.put("number", clean.optInt("number", 0));
+        }
+        if ("tap_id".equals(action)) {
+            out.put("id", clean.optInt("id", 0));
+        }
+        if ("zoom_region".equals(action)) {
+            out.put("x1", clean.optInt("x1", 0));
+            out.put("y1", clean.optInt("y1", 0));
+            out.put("x2", clean.optInt("x2", 0));
+            out.put("y2", clean.optInt("y2", 0));
+        }
+        if ("open_deep_link".equals(action)) {
+            out.put("uri", clean.optString("uri", ""));
+        }
+        if ("hand_to_user".equals(action)) {
+            out.put("reason", clean.optString("reason", ""));
+        }
+        if ("update_plan".equals(action)) {
+            if (clean.has("steps")) {
+                out.put("steps", clean.optJSONArray("steps"));
+            }
+            out.put("current_step", clean.optInt("current_step", 0));
         }
         if ("wait".equals(action)) {
             out.put("ms", clean.optInt("ms", 1000));
@@ -868,6 +1010,10 @@ public final class GeminiClient {
                 return "";
             }
             StringBuilder sb = new StringBuilder();
+            String elementsLine = screen.optString("elements_line", "");
+            if (!elementsLine.isEmpty()) {
+                sb.append("1-line elements: ").append(elementsLine).append('\n');
+            }
             int lines = 0;
             for (int i = 0; i < elements.length() && lines < 40; i++) {
                 JSONObject el = elements.optJSONObject(i);
@@ -897,10 +1043,14 @@ public final class GeminiClient {
                 if (flags.length() == 0) {
                     flags.append("text");
                 }
-                if (sb.length() > 0) {
+                if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') {
                     sb.append('\n');
                 }
-                sb.append("- ").append(label).append(" [").append(flags).append("] at (")
+                sb.append("- ");
+                if (el.optBoolean("clickable", false) && el.has("id")) {
+                    sb.append('[').append(el.optInt("id")).append("] ");
+                }
+                sb.append(label).append(" [").append(flags).append("] at (")
                         .append(el.optInt("cx", 0)).append(',').append(el.optInt("cy", 0)).append(')');
                 lines++;
             }

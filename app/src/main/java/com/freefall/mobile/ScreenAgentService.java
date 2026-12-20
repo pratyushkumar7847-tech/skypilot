@@ -10,9 +10,14 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.ColorSpace;
+import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.net.Uri;
 import android.hardware.HardwareBuffer;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
@@ -70,28 +75,39 @@ import java.util.concurrent.TimeUnit;
  *   POST /command  -> {"action": "...", ...}
  *   POST /voice    -> {"text": "..."} instant command or queue for the brain
  *
- * Actions: read_screen, screenshot, tap_text, tap_xy, tap_number, long_press,
- * scroll_down, scroll_up, scroll_until_found, back, home, recents,
- * notifications, show_numbers, hide_numbers, type_text, press_enter,
+ * v1.0.0 Actions: read_screen, screenshot, tap_text, tap_xy, tap_id, tap_number,
+ * long_press, swipe, scroll_down, scroll_up, scroll_until_found, back, home,
+ * recents, notifications, show_numbers, hide_numbers, type_text, press_enter,
  * submit_search, wait, open_app, volume_up, volume_down, mute, flashlight_on,
- * flashlight_off. Every mutating action is checked by SafetyGate; risky ones
- * return {"needs_confirmation": true} until {"confirm": true}. PointerOverlay
- * animates every executed tap, long-press, focus click and swipe right before
- * dispatch. {"dry_run": true} reports what would happen without touching the
- * screen. Banking/UPI/password screens automatically pause screenshots.
+ * flashlight_off, update_plan, zoom_region, open_deep_link, hand_to_user.
+ * Set-of-Mark [1]/[2]/[3] boxes are drawn on outbound screenshots for clickable
+ * nodes and tap_id(id) taps the matching box. Post-tap ~400ms screen-diff
+ * verification returns [TAP_HAD_NO_EFFECT] when the UI did not change. Every
+ * mutating action is checked by SafetyGate; risky/tainted ones return
+ * {"needs_confirmation": true} until {"confirm": true}. PointerOverlay animates
+ * every executed tap, long-press, focus click and swipe right before dispatch.
+ * {"dry_run": true} reports what would happen without touching the screen.
+ * Banking/UPI/password screens automatically pause screenshots and hand off.
  */
 public class ScreenAgentService extends AccessibilityService {
     private static final String TAG = "SkyPilotAgent";
     public static final int PORT = 8765;
+    public static final String VERSION = "1.0.0";
+    public static final int MAX_PLAN_STEPS = 30;
     private static final int MAX_ELEMENTS = 120;
+    private static final int MAX_SOM_MARKS = 60;
+    private static final long POST_TAP_VERIFY_MS = 400L;
     private static final int MAX_BODY_BYTES = 65536;
-    private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "read_screen", "screenshot", "tap_text", "tap_xy", "tap_number",
+    private static final String[] ACTION_LIST = new String[]{
+            "read_screen", "screenshot", "tap_text", "tap_xy", "tap_id", "tap_number",
             "long_press", "swipe", "scroll_down", "scroll_up", "scroll_until_found",
             "back", "home", "recents", "notifications", "show_numbers",
             "hide_numbers", "type_text", "press_enter", "submit_search", "wait",
             "open_app", "volume_up", "volume_down", "mute", "flashlight_on",
-            "flashlight_off"));
+            "flashlight_off", "update_plan", "zoom_region", "open_deep_link",
+            "hand_to_user"};
+    private static final Set<String> ACTIONS =
+            new HashSet<>(Arrays.asList(ACTION_LIST));
 
     private static volatile ScreenAgentService instance;
 
@@ -109,6 +125,9 @@ public class ScreenAgentService extends AccessibilityService {
     private volatile long lastAccessibilityEventMs = 0L;
     private volatile String lastForegroundPackage = "";
     private volatile JSONArray numberedTargets = new JSONArray();
+    private volatile JSONArray somMarks = new JSONArray();
+    private volatile JSONArray currentPlan = new JSONArray();
+    private volatile int currentPlanProgress = 0;
 
     public static ScreenAgentService getInstance() {
         return instance;
@@ -208,7 +227,7 @@ public class ScreenAgentService extends AccessibilityService {
             } finally {
                 serverRunning = false;
             }
-        }, "freefall-agent-http");
+        }, "skypilot-agent-http");
         serverThread.start();
     }
 
@@ -296,6 +315,14 @@ public class ScreenAgentService extends AccessibilityService {
                         response = readScreen();
                     } else if ("/voice".equals(path)) {
                         response = voicePoll(query);
+                    } else if ("/mcp".equals(path)) {
+                        if (Prefs.isLocalMcpEnabled(this)) {
+                            response = mcpInfoJson();
+                        } else {
+                            status = 403;
+                            response = err("local /mcp is disabled");
+                            response.put("enabled", false);
+                        }
                     } else if ("/".equals(path)) {
                         response = infoJson();
                     } else {
@@ -386,6 +413,7 @@ public class ScreenAgentService extends AccessibilityService {
             case 200: reason = "OK"; break;
             case 400: reason = "Bad Request"; break;
             case 401: reason = "Unauthorized"; break;
+            case 403: reason = "Forbidden"; break;
             case 404: reason = "Not Found"; break;
             case 405: reason = "Method Not Allowed"; break;
             case 413: reason = "Payload Too Large"; break;
@@ -403,26 +431,51 @@ public class ScreenAgentService extends AccessibilityService {
 
     private JSONObject healthJson() throws JSONException {
         JSONObject o = ok("health");
-        o.put("service", "freefall-mobile-agent");
-        o.put("version", "0.8.0");
+        o.put("service", "skypilot-agent");
+        o.put("version", VERSION);
         o.put("accessibility", true);
         o.put("dry_run", Prefs.isDryRun(this));
         o.put("port", PORT);
+        o.put("local_mcp", Prefs.isLocalMcpEnabled(this));
+        o.put("som_count", somMarks.length());
+        o.put("plan_steps", currentPlan.length());
         return o;
     }
 
     private JSONObject infoJson() throws JSONException {
         JSONObject o = healthJson();
         JSONArray actions = new JSONArray();
-        for (String a : new String[]{"read_screen", "screenshot", "tap_text", "tap_xy",
-                "tap_number", "long_press", "swipe", "scroll_down", "scroll_up",
-                "scroll_until_found", "back", "home", "recents", "notifications",
-                "show_numbers", "hide_numbers", "type_text", "press_enter",
-                "submit_search", "wait", "open_app", "volume_up", "volume_down",
-                "mute", "flashlight_on", "flashlight_off"}) {
+        for (String a : ACTION_LIST) {
             actions.put(a);
         }
         o.put("actions", actions);
+        return o;
+    }
+
+    private JSONObject mcpInfoJson() throws JSONException {
+        JSONObject o = ok("mcp");
+        o.put("enabled", true);
+        o.put("server", "skypilot");
+        o.put("version", VERSION);
+        o.put("transport", "loopback-http");
+        o.put("url", "http://127.0.0.1:" + PORT);
+        o.put("local_mcp", true);
+        JSONArray actions = new JSONArray();
+        for (String a : ACTION_LIST) {
+            actions.put(a);
+        }
+        o.put("actions", actions);
+        JSONArray tools = new JSONArray();
+        for (String t : new String[]{"phone_health", "read_screen", "screenshot",
+                "tap_text", "tap_xy", "tap_id", "tap_number", "long_press", "swipe",
+                "scroll_down", "scroll_up", "scroll_until_found", "back", "home",
+                "recents", "notifications", "show_numbers", "hide_numbers",
+                "type_text", "press_enter", "submit_search", "wait", "open_app",
+                "update_plan", "zoom_region", "open_deep_link", "hand_to_user",
+                "instant_cmd", "decide"}) {
+            tools.put(t);
+        }
+        o.put("tools", tools);
         return o;
     }
 
@@ -448,6 +501,7 @@ public class ScreenAgentService extends AccessibilityService {
             return err("unknown action: " + action + " (allowed: " + ACTIONS + ")");
         }
 
+        boolean tainted = req.optBoolean("tainted", false);
         JSONObject numberTarget = null;
         int number = -1;
         if ("tap_number".equals(action)) {
@@ -470,7 +524,64 @@ public class ScreenAgentService extends AccessibilityService {
             text = numberTarget.optString("label", "");
         }
 
-        String risk = "tap_number".equals(action)
+        JSONObject somTarget = null;
+        int somId = -1;
+        if ("tap_id".equals(action)) {
+            somId = req.optInt("id", req.optInt("target_id",
+                    req.optInt("number", -1)));
+            if (somId <= 0) {
+                String rawId = req.optString("text", req.optString("target", "")).trim();
+                rawId = rawId.replaceAll("[^0-9]", "");
+                try {
+                    somId = Integer.parseInt(rawId);
+                } catch (Exception ignored) {
+                    somId = -1;
+                }
+            }
+            if (somId <= 0) {
+                return err("tap_id requires a positive Set-of-Mark id (from a fresh screenshot or read_screen)");
+            }
+            somTarget = resolveSomTarget(somId);
+            if (somTarget == null) {
+                return err("Set-of-Mark id [" + somId + "] is not on screen; take a fresh screenshot or read_screen first");
+            }
+            text = somTarget.optString("label", "");
+        }
+
+        if ("hand_to_user".equals(action)) {
+            return handToUserJson(req.optString("reason",
+                    "password/OTP/banking or sensitive step requires the user"));
+        }
+
+        // Mid-task "wo nahi" correction blacklist: never tap rejected targets.
+        JSONArray rejectedTargets = req.optJSONArray("rejected_targets");
+        if (rejectedTargets != null && !text.trim().isEmpty()
+                && ("tap_text".equals(action) || "tap_id".equals(action))) {
+            for (int i = 0; i < rejectedTargets.length(); i++) {
+                String rejected = rejectedTargets.optString(i, "").trim();
+                if (!rejected.isEmpty() && (rejected.equalsIgnoreCase(text.trim())
+                        || text.toLowerCase(Locale.ROOT).contains(rejected.toLowerCase(Locale.ROOT))
+                        || rejected.toLowerCase(Locale.ROOT).contains(text.toLowerCase(Locale.ROOT)))) {
+                    JSONObject o = err("[TAP_REJECTED] target rejected by user correction: "
+                            + SafetyGate.shortText(text));
+                    o.put("rejected", true);
+                    o.put("action", action);
+                    o.put("text", text);
+                    return o;
+                }
+            }
+        }
+
+        boolean mutating = isMutatingAction(action);
+        if (mutating && isProtectedScreenActive()) {
+            return handToUserJson("protected banking/UPI/password screen");
+        }
+        if (mutating && ("tap_text".equals(action) || "tap_id".equals(action)
+                || "type_text".equals(action)) && SafetyGate.isSensitiveLabel(text)) {
+            return handToUserJson("password/OTP/banking requires the user");
+        }
+
+        String risk = ("tap_number".equals(action) || "tap_id".equals(action))
                 ? SafetyGate.riskReason("tap_text", text)
                 : SafetyGate.riskReason(action, text);
         if (risk == null && "tap_xy".equals(action) && req.has("x") && req.has("y")) {
@@ -488,13 +599,20 @@ public class ScreenAgentService extends AccessibilityService {
                 }
             }
         }
-        if (risk != null && !confirm) {
-            JSONObject o = err("confirmation required: " + risk);
+        String taintedReason = tainted && !isReadOnlyAction(action)
+                ? "tainted action requires confirmation before Send/Post/Delete or other side effects"
+                : null;
+        if ((risk != null || taintedReason != null) && !confirm) {
+            String reason = risk != null ? risk : taintedReason;
+            JSONObject o = err("confirmation required: " + reason);
             o.put("needs_confirmation", true);
             o.put("action", action);
             o.put("text", text);
-            o.put("reason", risk);
+            o.put("reason", reason);
             o.put("dry_run", dryRun);
+            if (tainted) {
+                o.put("tainted", true);
+            }
             if ("tap_xy".equals(action)) {
                 o.put("x", req.optInt("x", -1));
                 o.put("y", req.optInt("y", -1));
@@ -502,6 +620,10 @@ public class ScreenAgentService extends AccessibilityService {
                 o.put("number", number);
                 o.put("x", numberTarget.optInt("cx", -1));
                 o.put("y", numberTarget.optInt("cy", -1));
+            } else if ("tap_id".equals(action) && somTarget != null) {
+                o.put("id", somId);
+                o.put("x", somTarget.optInt("cx", -1));
+                o.put("y", somTarget.optInt("cy", -1));
             }
             return o;
         }
@@ -516,6 +638,7 @@ public class ScreenAgentService extends AccessibilityService {
             return o;
         }
 
+        String beforeSignature = isTapLikeAction(action) ? screenSignature() : null;
         JSONObject out;
         switch (action) {
             case "read_screen":
@@ -531,6 +654,28 @@ public class ScreenAgentService extends AccessibilityService {
                 out = doTapText(text, pointerLabel(step, maxSteps,
                         "Tap: " + SafetyGate.shortText(text)));
                 break;
+            case "tap_id": {
+                int x = somTarget.optInt("cx", -1);
+                int y = somTarget.optInt("cy", -1);
+                String label = somTarget.optString("label", "");
+                if (x < 0 || y < 0) {
+                    return err("Set-of-Mark element [" + somId + "] has no on-screen bounds");
+                }
+                boolean done = dispatchTapBlocking(x, y, pointerLabel(step, maxSteps,
+                        "Tap [" + somId + "]: " + SafetyGate.shortText(label)));
+                out = ok("tap_id");
+                out.put("id", somId);
+                out.put("matched", label);
+                out.put("x", x);
+                out.put("y", y);
+                out.put("method", "gesture");
+                out.put("som", true);
+                if (!done) {
+                    out.put("ok", false);
+                    out.put("error", "gesture was not completed");
+                }
+                break;
+            }
             case "tap_number": {
                 int x = numberTarget.optInt("cx", -1);
                 int y = numberTarget.optInt("cy", -1);
@@ -652,8 +797,13 @@ public class ScreenAgentService extends AccessibilityService {
                 out = doTorch(false);
                 break;
             case "type_text": {
-                out = doTypeText(text, pointerLabel(step, maxSteps,
-                        "Type: " + SafetyGate.shortText(text)));
+                String cleanedText = cleanForTyping(text);
+                out = doTypeText(cleanedText, pointerLabel(step, maxSteps,
+                        "Type: " + SafetyGate.shortText(cleanedText)));
+                if (!cleanedText.equals(text)) {
+                    out.put("cleaned_text", cleanedText);
+                    out.put("search_query_extracted", true);
+                }
                 break;
             }
             case "press_enter":
@@ -670,13 +820,296 @@ public class ScreenAgentService extends AccessibilityService {
                 out = doOpenApp(appName);
                 break;
             }
+            case "update_plan": {
+                out = doUpdatePlan(req, step);
+                break;
+            }
+            case "zoom_region": {
+                if (isProtectedScreenActive()) {
+                    return handToUserJson("protected banking/UPI/password screen");
+                }
+                out = doZoomRegion(req);
+                break;
+            }
+            case "open_deep_link": {
+                out = doOpenDeepLink(req);
+                break;
+            }
+            case "hand_to_user": {
+                out = handToUserJson(req.optString("reason",
+                        "password/OTP/banking or sensitive step requires the user"));
+                break;
+            }
             default:
                 return err("unknown action: " + action);
         }
         if (risk != null) {
             out.put("confirmed", true);
         }
+        if (tainted) {
+            out.put("tainted", true);
+        }
+        if (beforeSignature != null && out.optBoolean("ok", false)) {
+            markTapEffect(beforeSignature, out);
+        }
         return out;
+    }
+
+    private static boolean isTapLikeAction(String action) {
+        return "tap_text".equals(action) || "tap_id".equals(action)
+                || "tap_xy".equals(action) || "tap_number".equals(action)
+                || "long_press".equals(action);
+    }
+
+    private static boolean isReadOnlyAction(String action) {
+        return "read_screen".equals(action) || "screenshot".equals(action)
+                || "show_numbers".equals(action) || "wait".equals(action)
+                || "update_plan".equals(action) || "zoom_region".equals(action)
+                || "back".equals(action) || "home".equals(action)
+                || "recents".equals(action) || "notifications".equals(action);
+    }
+
+    private static boolean isMutatingAction(String action) {
+        if (isReadOnlyAction(action) || "hide_numbers".equals(action)
+                || "mute".equals(action) || "volume_up".equals(action)
+                || "volume_down".equals(action) || "flashlight_on".equals(action)
+                || "flashlight_off".equals(action) || "hand_to_user".equals(action)) {
+            return false;
+        }
+        return true;
+    }
+
+    private void markTapEffect(String beforeSignature, JSONObject out) {
+        try {
+            Thread.sleep(POST_TAP_VERIFY_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        String afterSignature = screenSignature();
+        try {
+            if (ScreenJournal.unchanged(beforeSignature, afterSignature)) {
+                out.put("tap_had_no_effect", true);
+                out.put("warning", "[TAP_HAD_NO_EFFECT]");
+            } else if (!afterSignature.isEmpty()) {
+                out.put("screen_changed", true);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private JSONObject handToUserJson(String reason) throws JSONException {
+        JSONObject o = ok("hand_to_user");
+        o.put("hand_to_user", true);
+        o.put("paused", true);
+        o.put("reason", reason == null || reason.trim().isEmpty()
+                ? "requires the user" : reason.trim());
+        o.put("message", "SkyPilot paused: please complete this sensitive step yourself.");
+        return o;
+    }
+
+    private static String cleanForTyping(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String t = raw.trim();
+        if (t.isEmpty()) {
+            return "";
+        }
+        String lower = t.toLowerCase(Locale.ROOT);
+        boolean searchLike = lower.contains("search") || lower.contains("dhundo")
+                || lower.contains("dhoondo") || lower.contains("khojo") || lower.contains("khoj")
+                || lower.contains("find") || lower.contains("look up") || lower.contains("lookup")
+                || lower.contains("dikhao") || lower.contains("dikha") || lower.contains("kholo")
+                || lower.contains("jaakar") || lower.contains("jaake")
+                || lower.contains("youtube") || lower.contains("google")
+                || lower.contains("chrome") || lower.contains("browser");
+        if (!searchLike) {
+            return t;
+        }
+        String cleaned = SearchQueryExtractor.cleanForType(t);
+        return cleaned == null || cleaned.trim().isEmpty() ? t : cleaned;
+    }
+
+    private JSONObject doUpdatePlan(JSONObject req, int step) throws JSONException {
+        JSONArray steps = req.optJSONArray("steps");
+        if (steps == null) {
+            steps = req.optJSONArray("plan");
+        }
+        if (steps == null) {
+            steps = req.optJSONArray("checklist");
+        }
+        if (steps == null) {
+            String raw = req.optString("text", req.optString("plan_text", ""));
+            steps = new JSONArray();
+            if (!raw.trim().isEmpty()) {
+                for (String line : raw.split("\\r?\\n")) {
+                    String trimmed = line.trim().replaceFirst("^[-*\\d.()\\s]+", "").trim();
+                    if (!trimmed.isEmpty()) {
+                        steps.put(trimmed);
+                    }
+                }
+            }
+        }
+        JSONArray stored = new JSONArray();
+        for (int i = 0; i < steps.length() && i < MAX_PLAN_STEPS; i++) {
+            String item = steps.optString(i, "").trim();
+            if (!item.isEmpty()) {
+                stored.put(clip(item, 160));
+            }
+        }
+        currentPlan = stored;
+        int progress = Math.max(0, Math.min(stored.length(),
+                req.optInt("current_step", req.optInt("progress", step))));
+        currentPlanProgress = progress;
+        JSONObject o = ok("update_plan");
+        o.put("steps", stored);
+        o.put("count", stored.length());
+        o.put("max_steps", MAX_PLAN_STEPS);
+        o.put("current_step", progress);
+        return o;
+    }
+
+    private JSONObject doOpenDeepLink(JSONObject req) throws JSONException {
+        String raw = req.optString("uri", req.optString("url", req.optString("text", ""))).trim();
+        if (raw.isEmpty()) {
+            return err("open_deep_link requires a uri");
+        }
+        Uri parsed;
+        try {
+            parsed = Uri.parse(raw);
+        } catch (Exception e) {
+            return err("invalid deep link uri: " + e.getMessage());
+        }
+        String scheme = parsed.getScheme();
+        if (scheme == null || scheme.trim().isEmpty()) {
+            return err("open_deep_link requires a uri with a scheme (https://, mailto:, tel:, ...)");
+        }
+        String lowerScheme = scheme.toLowerCase(Locale.ROOT);
+        if ("file".equals(lowerScheme) || "javascript".equals(lowerScheme)
+                || "content".equals(lowerScheme)) {
+            return err("deep link scheme not allowed: " + scheme);
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, parsed);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            JSONObject o = err("could not open deep link: " + e.getMessage());
+            o.put("uri", raw);
+            return o;
+        }
+        JSONObject o = ok("open_deep_link");
+        o.put("uri", raw);
+        o.put("scheme", scheme);
+        o.put("method", "Intent");
+        return o;
+    }
+
+    private JSONArray collectSoMMarksFromRoot() {
+        JSONArray marks = new JSONArray();
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) {
+            somMarks = marks;
+            return marks;
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int screenW = Math.max(1, dm.widthPixels);
+        int screenH = Math.max(1, dm.heightPixels);
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        int id = 0;
+        Set<String> seenBounds = new HashSet<>();
+        while (!queue.isEmpty() && visited < 4000 && id < MAX_SOM_MARKS) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            try {
+                int childCount = n.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = n.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+                if (!n.isClickable() || !n.isEnabled() || !n.isVisibleToUser()) {
+                    continue;
+                }
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() < 12 || r.height() < 12 || r.right <= 0 || r.bottom <= 0
+                        || r.left >= screenW || r.top >= screenH) {
+                    continue;
+                }
+                String key = r.left + "," + r.top + "," + r.right + "," + r.bottom;
+                if (!seenBounds.add(key)) {
+                    continue;
+                }
+                id++;
+                String label = nodeLabel(n);
+                if (label.isEmpty()) {
+                    label = safe(n.getViewIdResourceName());
+                }
+                if (label.isEmpty()) {
+                    label = simpleClass(safe(n.getClassName()));
+                }
+                JSONObject mark = new JSONObject();
+                mark.put("id", id);
+                mark.put("label", clip(label, 80));
+                mark.put("cx", r.centerX());
+                mark.put("cy", r.centerY());
+                mark.put("x", r.left);
+                mark.put("y", r.top);
+                mark.put("w", r.width());
+                mark.put("h", r.height());
+                marks.put(mark);
+            } catch (Exception ignored) {
+            }
+        }
+        somMarks = marks;
+        return marks;
+    }
+
+    private JSONObject resolveSomTarget(int id) {
+        return onMain(() -> {
+            JSONArray marks = collectSoMMarksFromRoot();
+            for (int i = 0; i < marks.length(); i++) {
+                JSONObject mark = marks.optJSONObject(i);
+                if (mark != null && mark.optInt("id", -1) == id) {
+                    return mark;
+                }
+            }
+            return null;
+        }, null);
+    }
+
+    private JSONObject doZoomRegion(JSONObject req) throws JSONException {
+        if (!req.has("x1") || !req.has("y1") || !req.has("x2") || !req.has("y2")) {
+            return err("zoom_region requires integer x1, y1, x2, y2");
+        }
+        int x1 = req.optInt("x1", -1);
+        int y1 = req.optInt("y1", -1);
+        int x2 = req.optInt("x2", -1);
+        int y2 = req.optInt("y2", -1);
+        if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 || x1 > 20000 || x2 > 20000
+                || y1 > 20000 || y2 > 20000) {
+            return err("zoom_region coordinates out of range");
+        }
+        int left = Math.min(x1, x2);
+        int top = Math.min(y1, y2);
+        int right = Math.max(x1, x2);
+        int bottom = Math.max(y1, y2);
+        if (right - left < 8 || bottom - top < 8) {
+            return err("zoom_region area is too small (need at least 8x8)");
+        }
+        JSONObject image = captureZoomRegion(left, top, right, bottom);
+        if (!image.optBoolean("ok", false)) {
+            image.put("action", "zoom_region");
+            return image;
+        }
+        image.put("action", "zoom_region");
+        image.put("zoom", 2);
+        image.put("region", new JSONArray().put(left).put(top).put(right).put(bottom));
+        return image;
     }
 
     private String describe(String action, JSONObject req) {
@@ -710,6 +1143,18 @@ public class ScreenAgentService extends AccessibilityService {
                 return "scroll until \"" + req.optString("text", "") + "\" is visible";
             case "tap_number":
                 return "tap numbered element #" + req.optInt("number", 0);
+            case "tap_id":
+                return "tap Set-of-Mark element [" + req.optInt("id", 0) + "]";
+            case "update_plan":
+                return "update the agent self-checklist";
+            case "zoom_region":
+                return "zoom into region (" + req.optInt("x1") + "," + req.optInt("y1")
+                        + ")-(" + req.optInt("x2") + "," + req.optInt("y2") + ")";
+            case "open_deep_link":
+                return "open deep link \"" + req.optString("uri",
+                        req.optString("url", req.optString("text", ""))) + "\"";
+            case "hand_to_user":
+                return "pause and hand control to the user";
             case "show_numbers":
                 return "show numbered badges on clickable elements";
             case "hide_numbers":
@@ -737,6 +1182,7 @@ public class ScreenAgentService extends AccessibilityService {
         JSONObject parsed = InstantCommands.parse(text);
         if (parsed != null) {
             String parsedAction = parsed.getString("action");
+            JSONObject p = parsed.getJSONObject("params");
             if ("start_dictation".equals(parsedAction) || "stop_dictation".equals(parsedAction)) {
                 JSONObject o = ok(parsedAction);
                 o.put("dictation", "start_dictation".equals(parsedAction));
@@ -744,9 +1190,62 @@ public class ScreenAgentService extends AccessibilityService {
                 o.put("instant", true);
                 return o;
             }
+            if ("define_macro".equals(parsedAction)) {
+                JSONObject saved = VoiceMacros.save(this,
+                        p.optString("name", ""), p.optString("goal", ""));
+                JSONObject o = saved == null
+                        ? err("could not save macro")
+                        : ok("define_macro");
+                if (saved != null) {
+                    o.put("name", saved.optString("name", ""));
+                    o.put("goal", saved.optString("goal", ""));
+                }
+                o.put("transcript", text);
+                o.put("instant", true);
+                return o;
+            }
+            if ("study_note".equals(parsedAction)) {
+                StudyNotes.Result result = StudyNotes.appendNote(this,
+                        p.optString("text", ""));
+                JSONObject o = result.ok ? ok("study_note") : err(result.error);
+                o.put("path", result.path);
+                o.put("transcript", text);
+                o.put("instant", true);
+                return o;
+            }
+            if ("study_mode_on".equals(parsedAction) || "study_mode_off".equals(parsedAction)) {
+                boolean on = "study_mode_on".equals(parsedAction);
+                Prefs.setStudyMode(this, on);
+                JSONObject o = ok(parsedAction);
+                o.put("study_mode", on);
+                o.put("transcript", text);
+                o.put("instant", true);
+                return o;
+            }
+            if ("delete_macro".equals(parsedAction) || "run_macro".equals(parsedAction)) {
+                String macroName = p.optString("name", "");
+                if ("delete_macro".equals(parsedAction)) {
+                    boolean deleted = VoiceMacros.delete(this, macroName);
+                    JSONObject o = deleted ? ok("delete_macro") : err("macro not found");
+                    o.put("name", macroName);
+                    o.put("deleted", deleted);
+                    o.put("transcript", text);
+                    o.put("instant", true);
+                    return o;
+                }
+                JSONObject o = ok(parsedAction);
+                o.put("name", macroName);
+                o.put("local", true);
+                JSONObject plan = VoiceMacros.planFor(this, macroName);
+                if (plan != null) {
+                    o.put("plan", plan);
+                }
+                o.put("transcript", text);
+                o.put("instant", true);
+                return o;
+            }
             JSONObject cmd = new JSONObject();
             cmd.put("action", parsedAction);
-            JSONObject p = parsed.getJSONObject("params");
             Iterator<String> keys = p.keys();
             while (keys.hasNext()) {
                 String k = keys.next();
@@ -858,12 +1357,84 @@ public class ScreenAgentService extends AccessibilityService {
         }
         JSONArray elements = new JSONArray();
         collectNodes(root, elements, 0, new int[]{0});
+        JSONArray som = collectSoMMarksFromRoot();
+        java.util.HashMap<String, Integer> idByBounds = new java.util.HashMap<>();
+        for (int i = 0; i < som.length(); i++) {
+            JSONObject mark = som.optJSONObject(i);
+            if (mark != null) {
+                idByBounds.put(mark.optInt("x") + "," + mark.optInt("y") + ","
+                        + mark.optInt("w") + "," + mark.optInt("h"), mark.optInt("id"));
+            }
+        }
+        for (int i = 0; i < elements.length(); i++) {
+            JSONObject e = elements.optJSONObject(i);
+            if (e == null || !e.optBoolean("clickable", false)) {
+                continue;
+            }
+            String key = e.optInt("x") + "," + e.optInt("y") + ","
+                    + e.optInt("w") + "," + e.optInt("h");
+            Integer id = idByBounds.get(key);
+            if (id != null) {
+                e.put("id", id);
+                e.put("som", true);
+            }
+        }
         JSONObject out = ok("read_screen");
         CharSequence pkg = root.getPackageName();
-        out.put("package", pkg == null ? "" : pkg.toString());
+        String pkgName = pkg == null ? "" : pkg.toString();
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        String sig = computeScreenSignature(root, dm);
+        out.put("package", pkgName);
         out.put("count", elements.length());
         out.put("elements", elements);
+        out.put("som_count", som.length());
+        out.put("elements_line", buildElementsLine(elements));
+        out.put("digest", ScreenJournal.digest(pkgName, sig, collectTopLabels(root)));
         return out;
+    }
+
+    /** One compact 1-line UI element list for planning prompts. */
+    private static String buildElementsLine(JSONArray elements) {
+        if (elements == null || elements.length() == 0) {
+            return "no visible elements";
+        }
+        StringBuilder sb = new StringBuilder();
+        int used = 0;
+        for (int i = 0; i < elements.length() && used < 14; i++) {
+            JSONObject e = elements.optJSONObject(i);
+            if (e == null) {
+                continue;
+            }
+            String label = e.optString("text", "").trim();
+            if (label.isEmpty()) {
+                label = e.optString("desc", "").trim();
+            }
+            if (label.isEmpty() && !e.optBoolean("editable", false)) {
+                continue;
+            }
+            label = label.replaceAll("\\s+", " ").trim();
+            if (label.length() > 34) {
+                label = label.substring(0, 33) + "\u2026";
+            }
+            if (sb.length() > 0) {
+                sb.append(" | ");
+            }
+            if (e.optBoolean("clickable", false) && e.has("id")) {
+                sb.append('[').append(e.optInt("id")).append("] ");
+            } else if (e.optBoolean("editable", false)) {
+                sb.append("<input> ");
+            }
+            sb.append(label.isEmpty() ? "(icon)" : label);
+            if (e.optBoolean("clickable", false) || e.optBoolean("editable", false)) {
+                sb.append(" @").append(e.optInt("cx")).append(',').append(e.optInt("cy"));
+            }
+            used++;
+        }
+        String line = sb.toString();
+        if (line.length() > 420) {
+            line = line.substring(0, 419) + "\u2026";
+        }
+        return line.isEmpty() ? "no visible elements" : line;
     }
 
     private void collectNodes(AccessibilityNodeInfo node, JSONArray out, int depth, int[] count) {
@@ -933,52 +1504,142 @@ public class ScreenAgentService extends AccessibilityService {
                 return "";
             }
             DisplayMetrics dm = svc.getResources().getDisplayMetrics();
-            int sw = Math.max(1, dm.widthPixels);
-            int sh = Math.max(1, dm.heightPixels);
-            long hash = 1469598103934665603L;
-            ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
-            queue.add(root);
-            int visited = 0;
-            int used = 0;
-            while (!queue.isEmpty() && visited < 2500 && used < 240) {
-                AccessibilityNodeInfo n = queue.poll();
-                visited++;
-                try {
-                    int childCount = n.getChildCount();
-                    for (int i = 0; i < childCount; i++) {
-                        AccessibilityNodeInfo child = n.getChild(i);
-                        if (child != null) {
-                            queue.add(child);
-                        }
-                    }
-                    boolean clickable = n.isClickable();
-                    boolean editable = n.isEditable();
-                    String text = safe(n.getText());
-                    String desc = safe(n.getContentDescription());
-                    if (!n.isVisibleToUser() || !(clickable || editable
-                            || !text.isEmpty() || !desc.isEmpty())) {
-                        continue;
-                    }
-                    Rect r = new Rect();
-                    n.getBoundsInScreen(r);
-                    if (r.width() <= 0 || r.height() <= 0 || r.right <= 0
-                            || r.bottom <= 0 || r.left >= sw || r.top >= sh) {
-                        continue;
-                    }
-                    String token = text + "|" + desc + "|" + clickable + "|" + editable
-                            + "|" + r.left + "," + r.top + "," + r.right + "," + r.bottom;
-                    for (int i = 0; i < token.length(); i++) {
-                        hash ^= token.charAt(i);
-                        hash *= 1099511628211L;
-                    }
-                    hash ^= 0x1F;
-                    hash *= 1099511628211L;
-                    used++;
-                } catch (Exception ignored) {
-                }
-            }
-            return Long.toHexString(hash) + ":" + used;
+            return computeScreenSignature(root, dm);
         }, "");
+    }
+
+    /** UI-tree + active-window/package fingerprint used for screen-diff checks. */
+    private static String computeScreenSignature(AccessibilityNodeInfo root, DisplayMetrics dm) {
+        if (root == null || dm == null) {
+            return "";
+        }
+        int sw = Math.max(1, dm.widthPixels);
+        int sh = Math.max(1, dm.heightPixels);
+        long hash = 1469598103934665603L;
+        CharSequence pkg = root.getPackageName();
+        String prefix = (pkg == null ? "" : pkg.toString()) + "|win:" + root.getWindowId();
+        for (int i = 0; i < prefix.length(); i++) {
+            hash ^= prefix.charAt(i);
+            hash *= 1099511628211L;
+        }
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        int used = 0;
+        while (!queue.isEmpty() && visited < 2500 && used < 240) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            try {
+                int childCount = n.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = n.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+                boolean clickable = n.isClickable();
+                boolean editable = n.isEditable();
+                String text = safe(n.getText());
+                String desc = safe(n.getContentDescription());
+                if (!n.isVisibleToUser() || !(clickable || editable
+                        || !text.isEmpty() || !desc.isEmpty())) {
+                    continue;
+                }
+                Rect r = new Rect();
+                n.getBoundsInScreen(r);
+                if (r.width() <= 0 || r.height() <= 0 || r.right <= 0
+                        || r.bottom <= 0 || r.left >= sw || r.top >= sh) {
+                    continue;
+                }
+                String token = text + "|" + desc + "|" + clickable + "|" + editable
+                        + "|" + r.left + "," + r.top + "," + r.right + "," + r.bottom;
+                for (int i = 0; i < token.length(); i++) {
+                    hash ^= token.charAt(i);
+                    hash *= 1099511628211L;
+                }
+                hash ^= 0x1F;
+                hash *= 1099511628211L;
+                used++;
+            } catch (Exception ignored) {
+            }
+        }
+        return Long.toHexString(hash) + ":" + used;
+    }
+
+    /** Compact 1-line screen digest for AgentRunner history/prompts. */
+    public static String screenDigest() {
+        final ScreenAgentService svc = instance;
+        if (svc == null) {
+            return ScreenJournal.digest("", "", "");
+        }
+        return svc.onMain(() -> {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root == null) {
+                return ScreenJournal.digest(svc.lastForegroundPackage, "", "");
+            }
+            CharSequence pkg = root.getPackageName();
+            String pkgName = pkg == null ? svc.lastForegroundPackage : pkg.toString();
+            DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+            return ScreenJournal.digest(pkgName, computeScreenSignature(root, dm),
+                    svc.collectTopLabels(root));
+        }, "");
+    }
+
+    public static String activePackage() {
+        final ScreenAgentService svc = instance;
+        if (svc == null) {
+            return "";
+        }
+        return svc.onMain(() -> {
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                return root.getPackageName().toString();
+            }
+            return svc.lastForegroundPackage;
+        }, "");
+    }
+
+    private String collectTopLabels(AccessibilityNodeInfo root) {
+        StringBuilder sb = new StringBuilder();
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        if (root != null) {
+            queue.add(root);
+        }
+        int visited = 0;
+        int used = 0;
+        while (!queue.isEmpty() && visited < 1200 && used < 7) {
+            AccessibilityNodeInfo n = queue.poll();
+            visited++;
+            try {
+                int childCount = n.getChildCount();
+                for (int i = 0; i < childCount; i++) {
+                    AccessibilityNodeInfo child = n.getChild(i);
+                    if (child != null) {
+                        queue.add(child);
+                    }
+                }
+                if (!n.isVisibleToUser()) {
+                    continue;
+                }
+                String label = nodeLabel(n).replaceAll("\\s+", " ").trim();
+                if (label.isEmpty()) {
+                    continue;
+                }
+                if (label.length() > 24) {
+                    label = label.substring(0, 23) + "\u2026";
+                }
+                if (sb.indexOf(label) >= 0) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append(", ");
+                }
+                sb.append(label);
+                used++;
+            } catch (Exception ignored) {
+            }
+        }
+        return sb.toString();
     }
 
     private AccessibilityNodeInfo findTextNode(String target) {
@@ -2098,6 +2759,9 @@ public class ScreenAgentService extends AccessibilityService {
         if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return "";
         }
+        DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+        final int screenW = Math.max(1, dm.widthPixels);
+        final int screenH = Math.max(1, dm.heightPixels);
         final CountDownLatch latch = new CountDownLatch(1);
         final String[] result = new String[]{""};
         final Runnable capture = () -> {
@@ -2107,7 +2771,10 @@ public class ScreenAgentService extends AccessibilityService {
                             @Override
                             public void onSuccess(AccessibilityService.ScreenshotResult screenshot) {
                                 try {
-                                    result[0] = encodeScreenshotJpeg(screenshot);
+                                    JSONArray marks = svc.onMain(
+                                            svc::collectSoMMarksFromRoot, new JSONArray());
+                                    result[0] = encodeScreenshotJpeg(screenshot, marks,
+                                            screenW, screenH);
                                 } catch (Throwable t) {
                                     Log.w(TAG, "screenshot encode failed", t);
                                 } finally {
@@ -2143,15 +2810,13 @@ public class ScreenAgentService extends AccessibilityService {
         return result[0];
     }
 
-    private static String encodeScreenshotJpeg(AccessibilityService.ScreenshotResult screenshot) {
+    private static Bitmap decodeScreenshotBitmap(AccessibilityService.ScreenshotResult screenshot) {
         HardwareBuffer buffer = null;
         Bitmap hardwareBitmap = null;
-        Bitmap softwareBitmap = null;
-        Bitmap scaledBitmap = null;
         try {
             buffer = screenshot.getHardwareBuffer();
             if (buffer == null) {
-                return "";
+                return null;
             }
             ColorSpace colorSpace = screenshot.getColorSpace();
             if (colorSpace == null) {
@@ -2159,9 +2824,81 @@ public class ScreenAgentService extends AccessibilityService {
             }
             hardwareBitmap = Bitmap.wrapHardwareBuffer(buffer, colorSpace);
             if (hardwareBitmap == null) {
-                return "";
+                return null;
             }
-            softwareBitmap = hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false);
+            return hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false);
+        } catch (Throwable t) {
+            Log.w(TAG, "screenshot decode failed", t);
+            return null;
+        } finally {
+            if (hardwareBitmap != null) {
+                try {
+                    hardwareBitmap.recycle();
+                } catch (Exception ignored) {
+                }
+            }
+            if (buffer != null) {
+                try {
+                    buffer.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /** Draws crisp Set-of-Mark [1]/[2]/[3] boxes for clickable nodes. */
+    private static void annotateSetOfMark(Canvas canvas, Bitmap output, JSONArray marks,
+                                          int screenW, int screenH) {
+        if (marks == null || marks.length() == 0) {
+            return;
+        }
+        float sx = output.getWidth() / (float) Math.max(1, screenW);
+        float sy = output.getHeight() / (float) Math.max(1, screenH);
+        Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        boxPaint.setStyle(Paint.Style.STROKE);
+        boxPaint.setColor(0xFFFF3B30);
+        boxPaint.setStrokeWidth(Math.max(2f, output.getWidth() / 240f));
+        Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fillPaint.setStyle(Paint.Style.FILL);
+        fillPaint.setColor(0xE6111827);
+        Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaint.setColor(0xFFFFFFFF);
+        textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        textPaint.setTextSize(Math.max(14f, output.getWidth() / 34f));
+        Paint.FontMetrics fm = textPaint.getFontMetrics();
+        float textH = fm.descent - fm.ascent;
+        float pad = Math.max(2f, textPaint.getTextSize() * 0.18f);
+        for (int i = 0; i < marks.length(); i++) {
+            JSONObject mark = marks.optJSONObject(i);
+            if (mark == null) {
+                continue;
+            }
+            float left = mark.optInt("x") * sx;
+            float top = mark.optInt("y") * sy;
+            float right = left + mark.optInt("w") * sx;
+            float bottom = top + mark.optInt("h") * sy;
+            left = Math.max(0f, Math.min(output.getWidth() - 1, left));
+            top = Math.max(0f, Math.min(output.getHeight() - 1, top));
+            right = Math.max(left + 1f, Math.min(output.getWidth(), right));
+            bottom = Math.max(top + 1f, Math.min(output.getHeight(), bottom));
+            canvas.drawRect(new RectF(left, top, right, bottom), boxPaint);
+            String tag = "[" + mark.optInt("id") + "]";
+            float tw = textPaint.measureText(tag);
+            float bgW = tw + pad * 2f;
+            float bgH = textH + pad * 2f;
+            float bgLeft = Math.max(0f, Math.min(output.getWidth() - bgW, left));
+            float bgTop = Math.max(0f, Math.min(output.getHeight() - bgH, top - bgH));
+            canvas.drawRect(new RectF(bgLeft, bgTop, bgLeft + bgW, bgTop + bgH), fillPaint);
+            canvas.drawText(tag, bgLeft + pad, bgTop + pad - fm.ascent, textPaint);
+        }
+    }
+
+    private static String encodeScreenshotJpeg(AccessibilityService.ScreenshotResult screenshot,
+                                               JSONArray marks, int screenW, int screenH) {
+        Bitmap softwareBitmap = null;
+        Bitmap scaledBitmap = null;
+        try {
+            softwareBitmap = decodeScreenshotBitmap(screenshot);
             if (softwareBitmap == null) {
                 return "";
             }
@@ -2178,6 +2915,7 @@ public class ScreenAgentService extends AccessibilityService {
                     output = scaledBitmap;
                 }
             }
+            annotateSetOfMark(new Canvas(output), output, marks, screenW, screenH);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             if (!output.compress(Bitmap.CompressFormat.JPEG, 70, out)) {
                 return "";
@@ -2199,19 +2937,113 @@ public class ScreenAgentService extends AccessibilityService {
                 } catch (Exception ignored) {
                 }
             }
-            if (hardwareBitmap != null) {
-                try {
-                    hardwareBitmap.recycle();
-                } catch (Exception ignored) {
-                }
-            }
-            if (buffer != null) {
-                try {
-                    buffer.close();
-                } catch (Exception ignored) {
-                }
-            }
         }
+    }
+
+    private JSONObject captureZoomRegion(int left, int top, int right, int bottom) {
+        final ScreenAgentService svc = instance;
+        if (svc == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return new JSONObject();
+        }
+        DisplayMetrics dm = svc.getResources().getDisplayMetrics();
+        final int screenW = Math.max(1, dm.widthPixels);
+        final int screenH = Math.max(1, dm.heightPixels);
+        final CountDownLatch latch = new CountDownLatch(1);
+        final JSONObject[] result = new JSONObject[]{new JSONObject()};
+        final Runnable capture = () -> {
+            try {
+                svc.takeScreenshot(Display.DEFAULT_DISPLAY, svc.workers,
+                        new AccessibilityService.TakeScreenshotCallback() {
+                            @Override
+                            public void onSuccess(AccessibilityService.ScreenshotResult screenshot) {
+                                Bitmap software = null;
+                                Bitmap crop = null;
+                                Bitmap zoomed = null;
+                                try {
+                                    software = decodeScreenshotBitmap(screenshot);
+                                    if (software == null) {
+                                        result[0] = err("screenshot capture returned no bitmap");
+                                        return;
+                                    }
+                                    int bw = software.getWidth();
+                                    int bh = software.getHeight();
+                                    float sx = bw / (float) screenW;
+                                    float sy = bh / (float) screenH;
+                                    int l = Math.max(0, Math.min(bw - 1, Math.round(left * sx)));
+                                    int t = Math.max(0, Math.min(bh - 1, Math.round(top * sy)));
+                                    int r = Math.max(l + 1, Math.min(bw, Math.round(right * sx)));
+                                    int b = Math.max(t + 1, Math.min(bh, Math.round(bottom * sy)));
+                                    int cw = r - l;
+                                    int ch = b - t;
+                                    crop = Bitmap.createBitmap(software, l, t, cw, ch);
+                                    int nw = Math.min(1440, Math.max(1, cw * 2));
+                                    int nh = Math.min(1440, Math.max(1, ch * 2));
+                                    zoomed = Bitmap.createScaledBitmap(crop, nw, nh, true);
+                                    if (zoomed == null) {
+                                        result[0] = err("zoom region scale failed");
+                                        return;
+                                    }
+                                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                                    if (!zoomed.compress(Bitmap.CompressFormat.JPEG, 82, out)) {
+                                        result[0] = err("zoom region encode failed");
+                                        return;
+                                    }
+                                    JSONObject o = ok("zoom_region");
+                                    o.put("image_base64", Base64.encodeToString(
+                                            out.toByteArray(), Base64.NO_WRAP));
+                                    o.put("mime_type", "image/jpeg");
+                                    o.put("width", nw);
+                                    o.put("height", nh);
+                                    o.put("source_width", cw);
+                                    o.put("source_height", ch);
+                                    result[0] = o;
+                                } catch (Throwable t2) {
+                                    Log.w(TAG, "zoom_region failed", t2);
+                                    result[0] = errorNow("zoom_region",
+                                            "zoom_region failed: " + t2.getMessage());
+                                } finally {
+                                    if (zoomed != null && zoomed != crop) {
+                                        try { zoomed.recycle(); } catch (Exception ignored) {}
+                                    }
+                                    if (crop != null && crop != software) {
+                                        try { crop.recycle(); } catch (Exception ignored) {}
+                                    }
+                                    if (software != null) {
+                                        try { software.recycle(); } catch (Exception ignored) {}
+                                    }
+                                    latch.countDown();
+                                }
+                            }
+
+                            @Override
+                            public void onFailure(int errorCode) {
+                                try {
+                                    result[0] = errorNow("zoom_region",
+                                            "screenshot failed: " + errorCode);
+                                } catch (Exception ignored) {
+                                }
+                                latch.countDown();
+                            }
+                        });
+            } catch (Throwable t) {
+                Log.w(TAG, "zoom_region unavailable", t);
+                latch.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            capture.run();
+        } else {
+            svc.mainHandler.post(capture);
+        }
+        try {
+            if (!latch.await(4, TimeUnit.SECONDS)) {
+                return errorNow("zoom_region", "zoom screenshot timed out");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return errorNow("zoom_region", "zoom region interrupted");
+        }
+        return result[0];
     }
 
     // --------------------------------------------------------------- helpers

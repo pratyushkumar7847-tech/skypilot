@@ -34,7 +34,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * SkyPilot-Mobile v0.8.0 setup screen.
+ * SkyPilot-Mobile v1.0.0 setup screen.
  *
  * No Wi-Fi, no ADB, no root and no Wireless Debugging: the app itself hosts
  * the screen agent on 127.0.0.1:8765 and the floating jelly orb mascot.
@@ -108,7 +108,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("v0.8.0 \u2022 on-device screen agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
+        subtitle.setText("v1.0.0 \u2022 Set-of-Mark AI agent + liquid-glass 4-star orb\nNo Wi-Fi, ADB, root or Wireless Debugging needed.");
         subtitle.setTextSize(14);
         subtitle.setTextColor(0xFF475569);
         subtitle.setPadding(0, dp(4), 0, dp(16));
@@ -223,7 +223,7 @@ public class MainActivity extends Activity {
         foot.setPadding(0, dp(14), 0, 0);
         root.addView(foot);
 
-        // ---- Appended v0.8.0 block (existing sections above are untouched) ----
+        // ---- Appended Section 5 block (existing sections 1-4 above are untouched) ----
         addSectionLabel(root, "5. API Keys & Continuous Mic");
 
         CheckBox continuousMic = new CheckBox(this);
@@ -323,7 +323,167 @@ public class MainActivity extends Activity {
         chatLp.bottomMargin = dp(8);
         root.addView(chatHistoryButton, chatLp);
 
+        // ---- v1.0.0 controls appended cleanly to Section 5 ----
+        TextView v1Label = new TextView(this);
+        v1Label.setText("v1.0.0: Pro Voice, Macros, Study Mode & Local MCP");
+        v1Label.setTextSize(14);
+        v1Label.setTextColor(0xFF0F172A);
+        v1Label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        v1Label.setPadding(0, dp(8), 0, dp(6));
+        root.addView(v1Label);
+
+        CheckBox proVoice = new CheckBox(this);
+        proVoice.setText("Pro Voice Typing (spelling polish + live orb glow)");
+        proVoice.setTextSize(14);
+        proVoice.setChecked(Prefs.isProVoiceTyping(this));
+        proVoice.setOnCheckedChangeListener((buttonView, isChecked) ->
+                Prefs.setProVoiceTyping(MainActivity.this, isChecked));
+        root.addView(proVoice);
+
+        CheckBox studyMode = new CheckBox(this);
+        studyMode.setText("Study Mode (voice notes -> /sdcard/Download/SkyPilot_Notes.md)");
+        studyMode.setTextSize(14);
+        studyMode.setChecked(Prefs.isStudyMode(this));
+        studyMode.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            Prefs.setStudyMode(MainActivity.this, isChecked);
+            toast(isChecked ? "Study Mode ON - say \"note ...\"" : "Study Mode OFF");
+        });
+        root.addView(studyMode);
+
+        CheckBox localMcp = new CheckBox(this);
+        localMcp.setText("Local /mcp endpoint ON (loopback only)");
+        localMcp.setTextSize(14);
+        localMcp.setChecked(Prefs.isLocalMcpEnabled(this));
+        localMcp.setOnCheckedChangeListener((buttonView, isChecked) ->
+                Prefs.setLocalMcpEnabled(MainActivity.this, isChecked));
+        root.addView(localMcp);
+
+        addButton(root, "Copy MCP Config", v -> copyMcpConfig());
+        addButton(root, "Add Voice Macro", v -> showAddMacroDialog());
+        addButton(root, "Manage Voice Macros", v -> showMacrosDialog());
+        addButton(root, "Battery -> Unrestricted (disable battery optimization)", v -> openBatteryUnrestricted());
+        addButton(root, "Add SkyPilot Home Widget (2x1 dark glass)", v -> requestWidgetPin());
+
+        TextView v1Hint = new TextView(this);
+        v1Hint.setText("Macros: say \"save macro morning open YouTube search news\" then \"run macro morning\"; "
+                + "AI plans automatically if the screen changed. Study notes append to "
+                + "/sdcard/Download/SkyPilot_Notes.md. The loopback /mcp endpoint serves the "
+                + "same local agent on http://127.0.0.1:8765/mcp.");
+        v1Hint.setTextSize(13);
+        v1Hint.setTextColor(0xFF64748B);
+        v1Hint.setPadding(dp(2), 0, dp(2), dp(8));
+        root.addView(v1Hint);
+
         return scroll;
+    }
+
+    private void copyMcpConfig() {
+        String config = "{\n"
+                + "  \"mcpServers\": {\n"
+                + "    \"skypilot\": {\n"
+                + "      \"command\": \"python3\",\n"
+                + "      \"args\": [\"~/freefall-mobile/android_mcp.py\"],\n"
+                + "      \"env\": {\"SKY_PILOT_TOKEN\": \"<copy local token>\"}\n"
+                + "    }\n"
+                + "  }\n"
+                + "}";
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("SkyPilot MCP config", config));
+                toast("MCP config copied");
+            }
+        } catch (Exception e) {
+            toast("Could not copy MCP config");
+        }
+    }
+
+    private void showAddMacroDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(12), dp(18), dp(4));
+        EditText nameInput = new EditText(this);
+        nameInput.setHint("Macro name (e.g. morning)");
+        nameInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        box.addView(nameInput);
+        EditText goalInput = new EditText(this);
+        goalInput.setHint("Goal / phrase (e.g. open YouTube search news)");
+        goalInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        box.addView(goalInput);
+        new AlertDialog.Builder(this)
+                .setTitle("Add Voice Macro")
+                .setView(box)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    JSONObject saved = VoiceMacros.save(this,
+                            nameInput.getText().toString(), goalInput.getText().toString());
+                    toast(saved == null ? "Enter a name and goal"
+                            : "Macro saved: " + saved.optString("name", ""));
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showMacrosDialog() {
+        final JSONObject all = VoiceMacros.loadAll(this);
+        final java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        java.util.Iterator<String> it = all.keys();
+        while (it.hasNext()) {
+            names.add(it.next());
+        }
+        if (names.isEmpty()) {
+            toast("No macros saved yet");
+            return;
+        }
+        final String[] items = names.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+                .setTitle("Voice Macros (tap to delete)")
+                .setItems(items, (dialog, which) -> {
+                    String name = items[which];
+                    new AlertDialog.Builder(this)
+                            .setTitle("Delete macro?")
+                            .setMessage(name)
+                            .setPositiveButton("Delete", (d, w) -> {
+                                VoiceMacros.delete(this, name);
+                                toast("Deleted " + name);
+                            })
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void openBatteryUnrestricted() {
+        try {
+            Intent direct = new Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(direct);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception e2) {
+                toast("Open Settings > Apps > SkyPilot > Battery > Unrestricted");
+            }
+        }
+    }
+
+    private void requestWidgetPin() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                android.appwidget.AppWidgetManager manager =
+                        android.appwidget.AppWidgetManager.getInstance(this);
+                if (manager != null && manager.isRequestPinAppWidgetSupported()) {
+                    ComponentName provider = new ComponentName(this, SkyPilotWidgetProvider.class);
+                    if (manager.requestPinAppWidget(provider, null, null)) {
+                        toast("Add SkyPilot widget to home screen");
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        toast("Long-press home screen > Widgets > SkyPilot");
     }
 
     private void requestLiveVideoMode() {
@@ -887,7 +1047,7 @@ public class MainActivity extends Activity {
             }
             final String finalText = text;
             runOnUiThread(() -> agentView.setText(finalText));
-        }, "freefall-health").start();
+        }, "skypilot-health").start();
     }
 
     @Override

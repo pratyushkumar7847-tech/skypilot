@@ -18,7 +18,7 @@ import android.util.AttributeSet;
 import android.view.View;
 
 /**
- * SkyPilot v0.8.0 Chrome Liquid-Glass 4-Star Orb.
+ * SkyPilot v1.0.0 Chrome Liquid-Glass 4-Star Orb.
  *
  * Rendered with plain Android Canvas layers (zero third-party dependencies):
  *   1. soft outer drop shadow,
@@ -68,6 +68,8 @@ public class JellyOrbView extends View {
     private float animTime = 0f;
     private float glintPhase = 0f;
     private float alertMix = 0f;
+    private float inputLevel = 0f;
+    private float inputGlow = 0f;
     private float doneStartTime = -10f;
     private ValueAnimator autoReturnAnimator;
 
@@ -185,6 +187,19 @@ public class JellyOrbView extends View {
         State next = values[(state.ordinal() + 1) % values.length];
         setState(next);
         return next;
+    }
+
+    /**
+     * Live microphone RMS glow (v1.0.0): 0..1 input level softly brightens
+     * the existing star glow while listening. Orb shape/colors are unchanged.
+     */
+    public void setInputLevel(float level) {
+        float clamped = level < 0f ? 0f : Math.min(1f, level);
+        inputLevel = clamped;
+        if (!loopRunning) {
+            inputGlow = clamped;
+            invalidate();
+        }
     }
 
     /** Lets the host pause the continuous loop while the display is off. */
@@ -305,6 +320,7 @@ public class JellyOrbView extends View {
         }
         float targetAlert = (state == State.SAFETY_ALERT || state == State.ERROR) ? 1f : 0f;
         alertMix += (targetAlert - alertMix) * Math.min(1f, dt * 7f);
+        inputGlow += (inputLevel - inputGlow) * Math.min(1f, dt * 12f);
     }
 
     @Override
@@ -560,9 +576,16 @@ public class JellyOrbView extends View {
         if (doneEnvelope > 0f) {
             scale += 0.20f * doneEnvelope;
         }
+        float voiceGlow = isListening ? Math.max(0f, Math.min(1f, inputGlow)) : 0f;
+        if (voiceGlow > 0f) {
+            scale += 0.045f * voiceGlow;
+        }
         float glowPulse = isListening
                 ? 0.72f + 0.28f * (0.5f + 0.5f * starPulse)
                 : (isThinking ? 0.78f + 0.22f * (0.5f + 0.5f * starPulse) : 0.76f);
+        if (voiceGlow > 0f) {
+            glowPulse = Math.min(1.55f, glowPulse + 0.42f * voiceGlow);
+        }
         if (doneEnvelope > 0f) {
             glowPulse = Math.min(1.5f, glowPulse + 0.55f * doneEnvelope);
         }

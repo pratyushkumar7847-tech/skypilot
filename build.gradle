@@ -1,4 +1,4 @@
-// Freefall-Mobile v0.8.0 - plain Java Android app, no third-party dependencies.
+// SkyPilot v1.0.0 - plain Java Android app, no third-party dependencies.
 plugins {
     id 'com.android.application' version '8.5.2' apply false
 }

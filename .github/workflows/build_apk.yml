@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
       - name: Byte-compile bridge and MCP server
         run: python3 -m py_compile brain_bridge.py android_mcp.py
-      - name: Instant commands, Hinglish aliases and safety gate smoke test
+      - name: Instant commands, Hinglish aliases, v1.0.0 rules and safety gate smoke test
         run: |
           python3 - <<'PY'
           import android_mcp, brain_bridge
@@ -44,26 +44,39 @@ jobs:
           assert android_mcp.instant_parse("take screenshot")["action"] == "screenshot"
           assert android_mcp.instant_parse("screenshot maro")["action"] == "screenshot"
           assert android_mcp.instant_parse("स्क्रीनशॉट")["action"] == "screenshot"
+          assert android_mcp.instant_parse("open link https://example.com")["action"] == "open_deep_link"
+          assert android_mcp.instant_parse("save macro morning open youtube search news")["action"] == "define_macro"
+          assert android_mcp.instant_parse("run macro morning")["action"] == "run_macro"
+          assert android_mcp.instant_parse("study mode on")["action"] == "study_mode_on"
+          assert android_mcp.instant_parse("note chapter 1")["action"] == "study_note"
+          assert android_mcp.instant_parse("hand over to user")["action"] == "hand_to_user"
+          assert android_mcp.instant_parse("type YouTube mein jaakar search karo cricket score dikhao")["params"]["text"] == "cricket score"
+          assert android_mcp.clean_search_query("Google par weather today search karo") == "weather today"
+          for action in ("tap_id", "update_plan", "zoom_region", "open_deep_link", "hand_to_user"):
+              assert action in android_mcp.ACTIONS, action
           risky = android_mcp.instant_parse("tab pay")
           assert risky["action"] == "tap_text"
           assert risky["params"]["text"] == "pay"
           assert brain_bridge.risk_reason(risky["action"], risky["params"]["text"]) is not None
           assert brain_bridge.risk_reason("tap_text", "Delete account") is not None
           assert brain_bridge.risk_reason("tap_text", "Pay now") is not None
+          assert brain_bridge.risk_reason("tap_text", "Post comment") is not None
           assert brain_bridge.risk_reason("type_text", "my password") is not None
           assert brain_bridge.risk_reason("tap_text", "Settings") is None
           assert brain_bridge.risk_reason("read_screen", "password") is None
+          assert brain_bridge.is_send_post_delete("type_text", "send message") is True
+          assert brain_bridge.is_sensitive_label("Enter OTP") is True
           for term in ("paise", "bhugtan", "pin", "hatao", "bhejo"):
               assert brain_bridge.risk_reason("tap_text", term) is not None, term
-          assert android_mcp.VERSION == "0.8.0"
-          assert brain_bridge.VERSION == "0.8.0"
+          assert android_mcp.VERSION == "1.0.0"
+          assert brain_bridge.VERSION == "1.0.0"
           print("python smoke tests passed")
           PY
       - name: Run Python unit smoke tests
         run: python3 -m unittest discover -s tests -v
 
   build:
-    name: Build debug APK
+    name: Build APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -92,54 +105,90 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
-      - name: Build debug APK
+      - name: Configure optional release signing
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] \
+             && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KEYSTORE="$RUNNER_TEMP/skypilot-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            chmod 600 "$KEYSTORE"
+            {
+              echo "SKYPILOT_KEYSTORE_FILE=$KEYSTORE"
+              echo "SKYPILOT_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+              echo "SKYPILOT_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+              echo "SKYPILOT_KEY_PASSWORD=$ANDROID_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected: building signed release APK."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not set: falling back cleanly to debug APK."
+          fi
+
+      - name: Build signed release APK
+        if: steps.signing.outputs.signed == 'true'
+        run: ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: Build debug APK (fallback)
+        if: steps.signing.outputs.signed != 'true'
         run: ./gradlew --no-daemon --stacktrace assembleDebug
 
-      - name: Upload debug APK artifact
+      - name: Select APK for artifact and release
+        id: apk
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          if [ "$SIGNED" = "true" ]; then
+            SRC="app/build/outputs/apk/release/app-release.apk"
+            KIND="signed-release"
+          else
+            SRC="app/build/outputs/apk/debug/app-debug.apk"
+            KIND="debug"
+          fi
+          if [ ! -f "$SRC" ]; then
+            echo "Expected APK not found: $SRC" >&2
+            find app/build/outputs/apk -type f -name '*.apk' 2>/dev/null || true
+            exit 1
+          fi
+          NAME="skypilot-v1.0.0-$KIND.apk"
+          cp "$SRC" "$NAME"
+          echo "path=$NAME" >> "$GITHUB_OUTPUT"
+          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: freefall-mobile-v0.8.0-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: skypilot-v1.0.0-${{ steps.apk.outputs.kind }}-apk
+          path: ${{ steps.apk.outputs.path }}
           if-no-files-found: error
-
-      - name: Rename APK for release
-        if: github.event_name != 'pull_request'
-        run: cp app/build/outputs/apk/debug/app-debug.apk freefall-mobile-v0.8.0-debug.apk
 
       - name: Publish GitHub Release with APK
         if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.8.0
-          name: Freefall-Mobile v0.8.0
+          tag_name: v1.0.0
+          name: SkyPilot v1.0.0
           body: |
-            Freefall-Mobile v0.8.0 debug APK built by GitHub Actions.
+            SkyPilot v1.0.0 APK built by GitHub Actions.
 
-            - NEW: Gemini Live 1 FPS video + full-duplex audio WebSocket engine
-              (pure-Java RFC 6455 TLS client, 16kHz PCM mic with AEC/NoiseSuppressor,
-              24kHz PCM playback, instant barge-in flush on serverContent.interrupted,
-              Key 1 -> Key 2 failover, models/gemini-live-1 -> models/gemini-4-live
-              retry, 120s idle auto-reconnect, normal-mode fallback)
-            - NEW: ScreenStreamCapturer MediaProjection 1 FPS 512px JPEG stream
-              (frame dedup + 8s heartbeat, rotation/config VirtualDisplay recreation,
-              paused on protected banking/UPI/password screens)
-            - NEW: click-through InkOverlay (glowing circles/arrows/boxes, 6s fade)
-              and live tools tap, swipe, type_text, press_enter, open_app, back,
-              home, screenshot, wait, hide_orb, draw_circle, draw_arrow, draw_box,
-              clear_ink with bilingual anti-prompt-injection system instruction
-            - NEW: Quick Settings Tile (SkyPilotTileService) to toggle SkyPilot ON/OFF
-            - NEW: Chrome liquid-glass 4-star orb: mirror chrome SweepGradient bezel
-              with tiny amber/cyan hairline glints, smoky mercury glass interior,
-              plump rounded coral-white-blue 4-point star
-            - PointerOverlay curved clamped quadratic Bezier cursor glide; tap with
-              no UI tree change recorded in stepHistory; event-driven 300-1200ms
-              UI settle; compact visible screen tree; optional actions[] micro-action
-              chains (up to 3)
-            - SafetyGate Hindi/Hinglish risky terms (paise, bhugtan, pin, hatao,
-              bhejo) and strict screen-text-is-untrusted anti-prompt-injection rule
-            - Retains v0.7.0+ voice-only overlay, chat history, number overlay,
-              banking/UPI shield and pinned mic
+            APK type: `${{ steps.apk.outputs.kind }}` (a signed release APK when Android keystore repository secrets are configured, otherwise a clean debug APK fallback).
 
-            Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions inside the app.
-          files: freefall-mobile-v0.8.0-debug.apk
+            - Set-of-Mark AI Vision: crisp [1]/[2]/[3] boxes on outbound screenshots for clickable nodes, compact 1-line UI element list and tap_id(id).
+            - Check-Then-Act: ~400ms post-tap verification comparing UI-tree + active-window signatures and returning [TAP_HAD_NO_EFFECT] when unchanged.
+            - Clean Search Query Extractor Rule: type_text types clean keywords only, stripping wrappers/fillers such as "YouTube mein jaakar search karo", "dikhao" and "kholo".
+            - update_plan self-checklist (up to 30 steps), one-line screen digests, mid-task "wo nahi" correction blacklist + back() recovery, and zoom_region 2x crop-and-zoom.
+            - open_deep_link(uri), hand_to_user pause on password/OTP/banking screens with the hard Banking/UPI Auto-Shield, and tainted-run confirmation before Send/Post/Delete.
+            - 2-Word Early Start from onPartialResults for explicitly named apps plus a 3-second cancellable auto-countdown on Send/Post/Delete (Banking/UPI hard-blocked).
+            - Compact 2x1 dark-glass SkyPilot home screen widget for 1-tap start/stop, Quick Settings tile, and expanded 30-step agent loop.
+            - Pro Voice Typing, onRmsChanged live glow on the Chrome liquid-glass 4-star orb, custom Voice Macros with screen-fingerprint AI fallback, Study-Mode voice notes in /sdcard/Download/SkyPilot_Notes.md, Local /mcp endpoint ON/OFF toggle with Copy MCP Config, and Battery -> Unrestricted shortcut.
+            - User-facing labels cleaned to SkyPilot; Android package ID remains unchanged.
+
+            Install: enable "Install unknown apps" for your browser/file manager, open the APK, then grant Overlay, Microphone and Accessibility permissions (and Add the 2x1 widget if wanted) inside the app.
+          files: ${{ steps.apk.outputs.path }}
           make_latest: true
