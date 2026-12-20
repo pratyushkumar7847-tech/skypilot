@@ -78,6 +78,8 @@ public class OverlayService extends Service {
     public static final String ACTION_PREVIEW_STATE = "com.freefall.mobile.action.PREVIEW_STATE";
     public static final String ACTION_STOP_MIC = "com.freefall.mobile.action.STOP_MIC";
     public static final String ACTION_STOP_ALL_OVERLAYS = "com.freefall.mobile.action.STOP_ALL_OVERLAYS";
+    public static final String ACTION_START_LISTENING = "com.freefall.mobile.action.START_LISTENING";
+    public static final String ACTION_REPOSITION_PILL = "com.freefall.mobile.action.REPOSITION_PILL";
     public static final String EXTRA_PILL_STATE = "pill_state";
 
     private static volatile OverlayService activeInstance;
